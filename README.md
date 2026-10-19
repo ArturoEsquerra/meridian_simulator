@@ -21,7 +21,7 @@ An MMM fitted on real data can never be validated — the true ROI is unobservab
 ## Installation
 
 ```bash
-git clone https://github.com/<you>/meridian_simulator
+git clone https://github.com/ArturoEsquerra/meridian_simulator
 pip install -e meridian_simulator
 ```
 
