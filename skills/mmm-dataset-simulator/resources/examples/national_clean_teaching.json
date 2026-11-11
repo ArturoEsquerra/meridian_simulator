@@ -1,0 +1,15 @@
+{
+  "name": "clean_teaching_dataset",
+  "business": "National CPG brand. Minimal traps - for teaching the basics.",
+  "seed": 7,
+  "date_range": {"start": "2023-01-02", "end": "2025-12-28"},
+  "geography": {"level": "national"},
+  "kpi": {"type": "non_revenue", "label": "units", "media_revenue_share": 0.30, "noise_pct": 0.01},
+  "channels": [
+    {"name": "google_search", "spend_share": 0.15, "true_roi": 3.0},
+    {"name": "youtube",       "spend_share": 0.25, "true_roi": 2.0},
+    {"name": "meta",          "spend_share": 0.25, "true_roi": 2.4},
+    {"name": "tv",            "spend_share": 0.35, "true_roi": 1.2}
+  ],
+  "controls": [{"name": "gdp_index"}, {"name": "consumer_confidence"}]
+}

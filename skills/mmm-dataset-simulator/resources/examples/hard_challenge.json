@@ -1,0 +1,38 @@
+{
+  "name": "hard_challenge",
+  "business": "Mexican retailer. Every trap enabled - for a competition or candidate test.",
+  "seed": 1320,
+  "date_range": {"start": "2023-01-02", "end": "2025-12-28"},
+  "geography": {"level": "mx_states", "n_geos": 16},
+  "kpi": {"type": "non_revenue", "label": "orders", "media_revenue_share": 0.25, "noise_pct": 0.07},
+  "channels": [
+    {"name": "google_search", "spend_share": 0.12, "true_roi": 4.0},
+    {"name": "youtube",       "spend_share": 0.18, "true_roi": 1.8, "kind": "rf"},
+    {"name": "meta",          "spend_share": 0.20, "true_roi": 2.2},
+    {"name": "ooh",           "spend_share": 0.10, "true_roi": 0.5},
+    {"name": "tv",            "spend_share": 0.40, "true_roi": 0.9, "seasonal_flighting": 0.35}
+  ],
+  "organic_channels": [{"name": "organic_social"}],
+  "controls": [
+    {"name": "gdp_index"}, {"name": "cpi"}, {"name": "category_price_index"},
+    {"name": "competitor_spend"}
+  ],
+  "collinear_distractors": [
+    {"name": "store_count", "source": "population", "coefficient": 0.00002, "noise_std": 0.3, "round_decimals": 0},
+    {"name": "cpi_proxy", "source": "cpi", "coefficient": 1.02, "noise_std": 0.08}
+  ],
+  "endogenous_distractors": [
+    {"name": "gqv_index", "driver": "youtube", "lag": 1, "weight": 0.7},
+    {"name": "web_sessions", "driver": "kpi", "lag": 0, "weight": 0.8, "base": 1000, "scale": 180}
+  ],
+  "promo_events": [
+    {"name": "hot_sale", "dates": ["2023-05-29", "2024-05-27", "2025-05-26"],
+     "lift_pct": 0.35, "lift_geo_std": 0.08, "include_flag_in_output": false},
+    {"name": "buen_fin", "dates": ["2023-11-13", "2024-11-11", "2025-11-10"],
+     "lift_pct": 0.45, "lift_geo_std": 0.10, "include_flag_in_output": false}
+  ],
+  "experiments": [
+    {"channel": "google_search", "se_pct": 0.12},
+    {"channel": "youtube", "start_week": 60, "end_week": 71, "se_pct": 0.15, "bias_pct": -0.25}
+  ]
+}

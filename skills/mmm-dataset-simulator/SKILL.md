@@ -1,0 +1,258 @@
+---
+name: mmm-dataset-simulator
+description: >-
+  Generates synthetic Marketing Mix Model (MMM) datasets with known
+  ground-truth ROI using the meridian_simulator package, and delivers a
+  runnable Colab notebook containing the simulation, the data, and a
+  correctly-specified Google Meridian reference model scored against the truth.
+  Use when someone asks to simulate, generate, mock up or create MMM data,
+  marketing mix model data, a media mix dataset, synthetic media/spend/sales
+  data, an MMM training or test dataset, an MMM case study or challenge, or
+  asks for a dataset with known or true ROI per channel, or wants to validate
+  or benchmark a Meridian model against a known answer. Don't use for fitting,
+  visualizing, or optimizing a Meridian model on an existing real-world
+  dataset.
+---
+
+# MMM dataset simulator
+
+Turn a plain-language description of a market into a simulated MMM dataset with
+known ground truth, plus a Colab notebook that fits a correct Meridian model to
+it and scores the recovery.
+
+Most people asking for this are **not Python users**. They describe a market in
+a sentence and want a notebook and a CSV back. Do the work for them: do not hand
+back code snippets and instructions to assemble, and do not make them choose
+parameters they did not mention.
+
+## How this works
+
+Everything is a deterministic function of one **spec JSON** file. Your only
+creative job is turning the request into that spec. The scripts handle the rest,
+which keeps results reproducible and keeps you from hand-writing simulator code.
+
+```
+request -> spec.json -> validate_spec.py -> simulate.py -> make_notebook.py -> deliverables
+```
+
+Run the scripts; do not reimplement them inline. They encode calibration logic
+that is easy to get subtly wrong.
+
+## Workflow
+
+### Step 1 — Choose an output folder and write the spec
+
+Pick an output directory `OUT_DIR` where generated CSVs and the instructor-only
+`*_GROUND_TRUTH.pkl` file belong:
+
+* If the user named a folder, use it.
+* If the current working directory is a shared or snapshot-backed monorepo
+  checkout (where deleted files stay in snapshot history and top-level folders
+  like `calendar/` can shadow Python's standard library), **never** write
+  outputs into the repo — use `$HOME/mmm_simulations/<slug>` (or the session's
+  private scratch/artifact directory) instead.
+* Otherwise, use `./<slug>` in the user's project folder.
+
+Create `$OUT_DIR/spec.json` from the request. Read the
+[spec reference](resources/spec.reference.md) for every field, its default, and
+what it does. The only **required** fields:
+
+* `date_range.start` / `date_range.end`
+* `channels[]` with `name`, `spend_share` and `true_roi` for each
+
+Everything else has a sensible default. In particular **do not invent adstock,
+saturation or volume values** — leave them out and the channel's name selects a
+funnel-appropriate archetype (Search gets short carryover and a click-based
+volume; TV gets long carryover and huge impression volume). Only set them
+explicitly if the user asked for a specific carryover or saturation.
+
+Map the request like this:
+
+| User says | Spec |
+|---|---|
+| "state-level", "by state", "US states" | `geography: {level: "us_states", n_geos: 20}` |
+| "Mexico state-level", "Mexican states" | `geography: {level: "mx_states", n_geos: 20}` |
+| "UK regions" | `geography: {level: "uk_regions", n_geos: 12}` |
+| "national", "one market", "country-level" | `geography: {level: "national"}` |
+| named regions | `geography: {level: "custom", geo_names: [...]}` |
+| "Jan 2024 to Aug 2026" | `date_range: {start: "2024-01-01", end: "2026-08-31"}` |
+| "Search [ROI 2.5x]" | `{name: "google_search", true_roi: 2.5, spend_share: ...}` |
+| "YouTube with R&F [ROI 1.8x]" | `{name: "youtube", true_roi: 1.8, spend_share: ..., kind: "rf"}` |
+| "organic sales", "organic search/social" | `organic_channels: [{name: "organic_search"}]` |
+| "3 control variables" | 3 entries in `controls` — pick realistic ones (see below) |
+| "3 collinear distractors" | 3 entries in `collinear_distractors` |
+| "variables that look causal but aren't", "mediators", "GQV driven by media" | `endogenous_distractors` |
+| "promos", "Black Friday", "Hot Sale" | `promo_events` with `dates` or `weeks` |
+| "incrementality test", "geo holdout", "lift study" | `experiments` |
+| "noisy data", "messy sales data" | raise `kpi.noise_pct` (0.03 default, 0.10 = noisy) |
+| "media should drive X% of sales" | `kpi.media_revenue_share` |
+| "hard", "a challenge", "traps" | add distractors + `seasonal_flighting` + noise |
+
+**Resolving the two common ambiguities.** Do not stop and ask about these;
+choose and say what you chose in your summary.
+
+* *"organic sales"* — if they name a channel ("organic search", "organic
+  social"), add an `organic_channels` entry. If they just say "organic sales"
+  generically, that is the **baseline**, which always exists; keep
+  `kpi.media_revenue_share` at ~0.30 so ~70% of revenue is non-media, and say so.
+* *spend shares that don't sum to 1* — they are renormalised automatically and
+  a warning is emitted. Report the renormalisation.
+
+Only ask the user a question when something is genuinely unresolvable — for
+example channels named with no ROI given at all, or a date range under a year.
+
+If the user gives **no** spend shares, split evenly and say so. If they give no
+control variables but the market obviously needs them, add `gdp_index` and
+`consumer_confidence` and say you did.
+
+Sensible control names (the archetype table recognises these and sets a
+plausible effect size, persistence and trend): `gdp_index`, `cpi`,
+`consumer_confidence`, `unemployment_rate`, `category_price_index`,
+`competitor_spend`, `distribution_score`, `gqv_brand`, `gqv_generic`,
+`avg_temperature`.
+
+### Step 2 — Validate
+
+Set `SKILL_DIR` to the directory containing this `SKILL.md` file (the agent's
+working directory is normally the user's workspace, not the skill directory),
+and always invoke `python3` rather than `python` (which is absent on many Linux
+and macOS setups):
+
+```bash
+SKILL_DIR="<directory-containing-this-SKILL.md>"
+OUT_DIR="<chosen-output-directory>"
+mkdir -p "$OUT_DIR" && cd "$OUT_DIR"
+python3 -P "$SKILL_DIR/scripts/validate_spec.py" "$OUT_DIR/spec.json"
+```
+
+Exit 0 means simulatable. Exit 2 prints one actionable error — fix the spec and
+re-run. This is fast (no TensorFlow import), so always run it before simulating.
+
+### Step 3 — Ensure the Python environment and simulate
+
+Non-technical users usually do not have `google-meridian` or
+`meridian_simulator` pre-installed locally. Reuse an existing Python environment
+if it already imports both packages; otherwise bootstrap and cache a dedicated
+virtualenv at `~/.cache/mmm-dataset-simulator/venv` (falling back to
+`--without-pip` + `get-pip.py` on Debian/Ubuntu machines that lack `ensurepip`)
+so the first run requires zero manual setup and every later run starts
+immediately:
+
+```bash
+SKILL_DIR="<directory-containing-this-SKILL.md>"
+OUT_DIR="<chosen-output-directory>"
+
+PY=""
+for cand in "${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python3}" ".venv/bin/python3" "$HOME/.cache/mmm-dataset-simulator/venv/bin/python3" "python3"; do
+  [ -n "$cand" ] && command -v "$cand" >/dev/null 2>&1 || continue
+  if (cd /tmp && MERIDIAN_BACKEND=tensorflow "$cand" -P -c "import meridian, meridian_simulator" >/dev/null 2>&1); then
+    PY="$cand"
+    break
+  fi
+done
+
+if [ -z "$PY" ]; then
+  VENV="$HOME/.cache/mmm-dataset-simulator/venv"
+  mkdir -p "$(dirname "$VENV")"
+  python3 -m venv "$VENV" 2>/dev/null || (
+    python3 -m venv --without-pip "$VENV" &&
+    curl -sS https://bootstrap.pypa.io/get-pip.py | "$VENV/bin/python3"
+  )
+  "$VENV/bin/python3" -m pip install -q -U pip
+  "$VENV/bin/python3" -m pip install -q --only-binary=:all: "google-meridian<2"
+  "$VENV/bin/python3" -m pip install -q git+https://github.com/ArturoEsquerra/meridian_simulator.git
+  PY="$VENV/bin/python3"
+fi
+
+cd "$OUT_DIR" && "$PY" -P "$SKILL_DIR/scripts/simulate.py" "$OUT_DIR/spec.json" --outdir "$OUT_DIR"
+```
+
+Use `--iters 4` (the default) when the spec has an R&F channel; 3 passes is
+enough otherwise. Takes a few seconds once the environment is cached (~3–4
+minutes on the one-time initial install): it runs the simulation several times
+to solve a fixed-point calibration for the spend mix and the media revenue
+share. Writes five files into `$OUT_DIR/` (CSV, national CSV, ground-truth
+pickle, truth summary JSON, resolved spec).
+
+**Read the printed table and the `WARNINGS` block, and pass both on to the
+user.** The warnings are the honest reporting path — they fire when a realised
+`TRUE_ROI` drifted from the requested `target_roi`, when a spend share missed,
+or when shares were renormalised. Never present a requested number as if it were
+achieved.
+
+### Step 4 — Build the notebook
+
+```bash
+cd "$OUT_DIR" && "$PY" -P "$SKILL_DIR/scripts/make_notebook.py" "$OUT_DIR/spec.json" --out "$OUT_DIR/<Name>.ipynb"
+```
+
+The notebook is self-contained: it re-simulates from the embedded spec rather
+than needing the CSV uploaded, so it runs from a cold Colab runtime and
+reproduces the same dataset. Add `--no-grader` to drop the optional
+`meridian_grader` section, `--draws` / `--chains` to change the sampler.
+
+### Step 5 — Hand it over
+
+Tell the user, in plain language:
+
+1. **What was simulated** — the plan table, with **realised** `TRUE_ROI` next to
+   the requested `target_roi`.
+2. **The files**, and which one is which. Name the ground-truth file as
+   instructor-only.
+3. **How to run it** — upload the `.ipynb` to Colab, Runtime > Run all, ~10
+   minutes on a T4 GPU. Nothing to install by hand.
+4. **Any warnings** from step 3.
+
+## Hard rules
+
+* **Always run the scripts.** Do not hand-write `SimulationConfig` code in a
+  notebook cell. If a user needs something the spec cannot express, read the
+  [API reference](references/api.md) and extend `spec_lib.py` + `simulate.py`
+  properly, then re-run — do not fork the logic into a one-off script.
+* **Run from `$OUT_DIR` with `python3 -P`, never inside a monorepo tree.**
+  Passing `-P` and `cd "$OUT_DIR"` prevents repo directories (such as
+  `calendar/`) from shadowing Python's standard library, and writing outside
+  shared monorepo checkouts keeps instructor-only `*_GROUND_TRUTH.pkl` files out
+  of shared snapshot history.
+* **`MERIDIAN_BACKEND=tensorflow` must be set before `import meridian`.** The
+  scripts and generated notebook do this. If you write any new code that touches
+  Meridian, do it there too. See [verified pitfalls](references/pitfalls.md).
+* **Priors must be verified, not assumed.** Any Meridian model you write asserts
+  that `ModelSpec(prior=...)` actually attached. This is the most common silent
+  bug in Meridian work and it produces a model that looks fine and isn't.
+* **Never set a prior from the realised ground truth** and then claim the model
+  recovered it. Priors come from funnel knowledge; the truth is the scoring key.
+* **The ground-truth pickle is instructor-only.** If the dataset is for someone
+  to model blind (a challenge, a training exercise, a candidate test), give them
+  the CSV only, and keep promo flags out of their file
+  (`include_flag_in_output: false`) so they have to engineer them.
+* **Report ROI as the posterior mean**, with the median alongside. ROI
+  posteriors are right-skewed and the simulator targets an expected ROI, so the
+  mean is the like-for-like comparison.
+* **Score against `TRUE_ROI`, never `target_roi`.** `target_roi` sets the
+  *expected* ROI; `TRUE_ROI` is what the draw realised. Scoring against the
+  target charges the model for the simulator's own sampling noise.
+
+## When something fails
+
+| Symptom | Cause and fix |
+|---|---|
+| `SPEC ERROR: ...` | The message says exactly what to change. Fix the spec. |
+| `python: command not found` or `ensurepip is not available` | Bare `python` or Debian `python3-venv` is missing. Use `python3` and the `--without-pip` + `get-pip.py` fallback in Step 3. |
+| `ImportError: cannot import name 'monthrange' from 'calendar'` | Working directory contains a `calendar/` folder shadowing Python's stdlib. Run `cd "$OUT_DIR"` outside the repo and pass `python3 -P`. |
+| `Einsum ... double tensor`, or an error naming `EagerTensor` | Meridian 2.x on its JAX backend. Set `MERIDIAN_BACKEND=tensorflow` before importing Meridian; restart the kernel if it was already imported. |
+| `Calibration diverged` | `kpi.media_revenue_share` is too high for these ROIs. Lower it. |
+| `ModuleNotFoundError: meridian_simulator` in Colab | pip can exit 0 with an empty wheel. The generated notebook already verifies and falls back to a git clone. |
+| `KeyError: 'max_rhat'` | `rhat_summary()`'s schema changed across releases. Use the `max_rhat()` helper in the generated notebook, which matches on the substring and falls back to `get_rhat()`. |
+| A realised `TRUE_ROI` is far from the target | Expected behaviour on some draws. Change `seed` and re-run, or report the realised value. |
+| Model fits well but recovers ROI badly | Usually a categorisation mistake — a distractor left in the controls, or media misclassified. Fit does not detect this. |
+
+## Reference material
+
+Read these when you need them, not upfront:
+
+* [Spec reference](resources/spec.reference.md) — every spec field, its default and its effect. **Read this when writing a spec.**
+* Bundled examples in `resources/examples/` — three validated specs to copy from: [national_clean_teaching.json](resources/examples/national_clean_teaching.json) (minimal), [us_retailer_state_level.json](resources/examples/us_retailer_state_level.json) (realistic), and [hard_challenge.json](resources/examples/hard_challenge.json) (R&F, promos, experiments, every trap).
+* [API reference](references/api.md) — the `meridian_simulator` config dataclasses and `SimulationResult`/`ground_truth` contents. Read this when the spec cannot express what the user wants.
+* [Verified pitfalls](references/pitfalls.md) — verified failure modes: Meridian version/backend matrix, the unwired-prior bug, R-hat schema drift, mean-vs-median ROI, spend-share calibration. Read before debugging anything.
+* [Modeling and grading guide](references/modeling.md) — what a correct Meridian model looks like and how to grade it, including the `meridian_grader` rubric. Read when asked for modelling or validation work beyond the generated notebook.

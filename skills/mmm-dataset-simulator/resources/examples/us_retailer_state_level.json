@@ -1,0 +1,82 @@
+{
+  "name": "us_retailer_2024_2026",
+  "business": "A retailer in the US, state-level data. Matches the brief exactly: no seasonal flighting, so media is identifiable and the reference model should recover every ROI.",
+  "seed": 2026,
+  "date_range": {
+    "start": "2024-01-01",
+    "end": "2026-08-31"
+  },
+  "geography": {
+    "level": "us_states",
+    "n_geos": 20
+  },
+  "kpi": {
+    "type": "non_revenue",
+    "label": "orders",
+    "media_revenue_share": 0.3,
+    "noise_pct": 0.03
+  },
+  "channels": [
+    {
+      "name": "google_search",
+      "spend_share": 0.2,
+      "true_roi": 2.5
+    },
+    {
+      "name": "youtube",
+      "spend_share": 0.2,
+      "true_roi": 2.1
+    },
+    {
+      "name": "meta",
+      "spend_share": 0.25,
+      "true_roi": 3.0
+    },
+    {
+      "name": "tv",
+      "spend_share": 0.35,
+      "true_roi": 0.7
+    }
+  ],
+  "organic_channels": [
+    {
+      "name": "organic_search"
+    }
+  ],
+  "controls": [
+    {
+      "name": "gdp_index"
+    },
+    {
+      "name": "consumer_confidence"
+    },
+    {
+      "name": "category_price_index"
+    }
+  ],
+  "collinear_distractors": [
+    {
+      "name": "store_count",
+      "source": "population",
+      "coefficient": 2e-05,
+      "noise_std": 0.4,
+      "round_decimals": 0
+    },
+    {
+      "name": "gdp_lagged_proxy",
+      "source": "gdp_index",
+      "coefficient": 0.95,
+      "noise_std": 0.12
+    },
+    {
+      "name": "households",
+      "source": "population",
+      "coefficient": 0.38,
+      "noise_std": 0.05,
+      "round_decimals": 0
+    }
+  ],
+  "endogenous_distractors": [],
+  "promo_events": [],
+  "experiments": []
+}

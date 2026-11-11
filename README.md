@@ -45,7 +45,7 @@ Running 2.x on JAX raises a `RuntimeError` naming the fix, rather than failing l
 
 ```python
 %pip install -q "google-meridian<2"
-%pip install -q git+https://github.com/<you>/meridian_simulator.git
+%pip install -q git+https://github.com/ArturoEsquerra/meridian_simulator.git
 ```
 
 **To use Meridian 2.x**, select its TensorFlow backend in the very first cell, before anything imports `meridian`:
@@ -56,6 +56,15 @@ os.environ["MERIDIAN_BACKEND"] = "tensorflow"   # must precede `import meridian`
 ```
 
 Full instructions: [docs/meridian-2-compatibility.md](docs/meridian-2-compatibility.md).
+
+## Simulate without writing Python (Agent Skill)
+Using **Google Antigravity**, **Gemini CLI**, **Claude Code**, or **Cursor**? Install the bundled [`mmm-dataset-simulator`](skills/mmm-dataset-simulator/README.md) skill and describe your market in plain English to get back a calibrated CSV dataset, ground-truth summary, and runnable Meridian Colab notebook:
+```bash
+# Cross-agent standard CLI:
+npx skills add ArturoEsquerra/meridian_simulator --skill mmm-dataset-simulator --global
+# Or via Antigravity CLI:
+agy plugin install https://github.com/ArturoEsquerra/meridian_simulator
+```
 
 ## Quickstart
 
