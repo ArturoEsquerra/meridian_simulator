@@ -15,8 +15,6 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 from meridian_simulator.augment import (
     apply_kpi_noise,
@@ -24,7 +22,8 @@ from meridian_simulator.augment import (
     simulate_collinear_variables,
     simulate_endogenous_variables,
 )
-from meridian_simulator.baseline import simulate_baseline
+from meridian_simulator.baseline import draw_population, simulate_baseline
+from meridian_simulator import funnel
 from meridian_simulator.experiments import simulate_experiments
 from meridian_simulator.config import SimulationConfig
 from meridian_simulator.context import (
@@ -39,6 +38,7 @@ from meridian_simulator.output import (
     build_xarray_dataset,
 )
 from meridian_simulator.utils import (
+    as_float,
     check_meridian_compat,
     make_channel_names,
     make_geo_names,
@@ -300,9 +300,10 @@ class MeridianSimulator:
         """
         cfg = self.cfg
         check_meridian_compat()   # warn early on untested Meridian majors
-        tf.random.set_seed(cfg.seed)
-        # Use the new-style Generator API (NumPy 2.x compatible).
-        # np.random.default_rng is reproducible and does not mutate global state.
+        # A single numpy Generator is the simulator's only source of randomness.
+        # It does not mutate global state, and -- unlike TF or JAX RNG -- it is
+        # independent of which backend Meridian selects, so a given seed yields
+        # the same dataset on every backend. See meridian_simulator.priors.
         rng = np.random.default_rng(cfg.seed)
 
         prior = self._build_prior()
@@ -322,16 +323,15 @@ class MeridianSimulator:
         context_variable_names = [c.name for c in cfg.context_variables]
 
         # ---- Population & unit value ----------------------------------------
-        population_g = tfp.distributions.Uniform(
-            cfg.baseline.population_low, cfg.baseline.population_high
-        ).sample(cfg.n_geos)
+        population_g = draw_population(cfg.baseline, cfg.n_geos, rng)
 
-        unit_value_gt = tfp.distributions.Uniform(
-            cfg.baseline.unit_value_low, cfg.baseline.unit_value_high
-        ).sample((cfg.n_geos, cfg.n_times))
+        unit_value_gt = as_float(rng.uniform(
+            cfg.baseline.unit_value_low, cfg.baseline.unit_value_high,
+            size=(cfg.n_geos, cfg.n_times),
+        ))
 
         # ---- Baseline -------------------------------------------------------
-        base = simulate_baseline(cfg.baseline, cfg.n_times, cfg.n_geos)
+        base = simulate_baseline(cfg.baseline, cfg.n_times, cfg.n_geos, rng)
 
         # ---- Context variables ----------------------------------------------
         ctx = simulate_context_variables(
@@ -344,6 +344,18 @@ class MeridianSimulator:
         )
 
         # ---- Paid media -------------------------------------------------------
+        # With a mediator configured, each channel's `target_roi` is its TOTAL
+        # ROI, so the direct coefficient is solved against only the share that
+        # does NOT travel through the mediator. Without one this is a no-op.
+        paid_names_ordered = channel_names + rf_channel_names
+        total_roi_targets = [
+            c.target_roi
+            for c in list(cfg.media_channels) + list(cfg.rf_channels)
+        ]
+        direct_targets = funnel.direct_roi_targets(
+            cfg.mediator, paid_names_ordered, total_roi_targets
+        )
+
         media = simulate_paid_media(
             cfg.media_channels,
             cfg.rf_channels,
@@ -351,7 +363,9 @@ class MeridianSimulator:
             unit_value_gt,
             cfg.n_times,
             prior,
+            rng,
             seasonality_t=base["seasonality_t"],
+            roi_target_override=direct_targets,
         )
 
         # ---- Organic media --------------------------------------------------
@@ -361,7 +375,31 @@ class MeridianSimulator:
             population_g,
             cfg.n_times,
             prior,
+            rng,
         )
+
+        # ---- Brand-equity mediator (full funnel) -----------------------------
+        # Built from the transformed (pre-saturation) paid media, because the
+        # media -> mediator path carries over but does not saturate -- which is
+        # also what stage 2 of Meridian's full-funnel recipe assumes when it
+        # sets the mediator's saturation to "none".
+        mediator = None
+        if cfg.mediator is not None:
+            transformed_paid = np.concatenate(
+                [media["transformed_ipc_gtm"], media["transformed_rpc_gtm"]],
+                axis=-1,
+            )
+            mediator = funnel.solve_mediator(
+                cfg.mediator,
+                paid_names_ordered,
+                transformed_paid,
+                population_g,
+                unit_value_gt,
+                media["cost_gtm"],
+                total_roi_targets,
+                cfg.n_times,
+                rng,
+            )
 
         # ---- KPI assembly ---------------------------------------------------
         # KPI per capita (raw scale) =
@@ -371,17 +409,17 @@ class MeridianSimulator:
         #   + Σ_m β_{g,m} * hs_m(x_{g,t,m})    [paid media]
         #   + Σ_om β_{g,om} * hs_om(x_{g,t,om})[organic media]
 
-        kpi_per_cap = tf.maximum(base["baseline_gt"], 0.0)
+        kpi_per_cap = np.maximum(base["baseline_gt"], 0.0)
 
         if cfg.n_context_variables > 0:
-            kpi_per_cap = kpi_per_cap + tf.einsum(
+            kpi_per_cap = kpi_per_cap + np.einsum(
                 "gtc,gc->gt",
                 ctx["transformed_context_gtc"],
                 ctx["gamma_gc"],
             )
 
         if cfg.n_non_media_channels > 0:
-            kpi_per_cap = kpi_per_cap + tf.einsum(
+            kpi_per_cap = kpi_per_cap + np.einsum(
                 "gtc,gc->gt",
                 non_media["transformed_non_media_gtc"],
                 non_media["gamma_gn"],
@@ -394,10 +432,10 @@ class MeridianSimulator:
 
         n_total_paid = cfg.n_media_channels + cfg.n_rf_channels
         if n_total_paid > 0:
-            beta_all = tf.concat(
+            beta_all = np.concatenate(
                 [media["beta_gm"], media["beta_grf"]], axis=-1
             )
-            kpi_per_cap = kpi_per_cap + tf.einsum(
+            kpi_per_cap = kpi_per_cap + np.einsum(
                 "gtm,gm->gt",
                 media["all_media_transformed"],
                 beta_all,
@@ -405,22 +443,30 @@ class MeridianSimulator:
 
         n_total_organic = cfg.n_organic_media_channels + cfg.n_organic_rf_channels
         if n_total_organic > 0:
-            beta_org = tf.concat(
+            beta_org = np.concatenate(
                 [organic["beta_gom"], organic["beta_gorf"]], axis=-1
             )
-            org_transformed = tf.concat(
+            org_transformed = np.concatenate(
                 [organic["organic_media_transformed"],
                  organic["organic_rf_transformed"]], axis=-1
             )
-            kpi_per_cap = kpi_per_cap + tf.einsum(
+            kpi_per_cap = kpi_per_cap + np.einsum(
                 "gtm,gm->gt", org_transformed, beta_org
             )
 
-        kpi_gt = kpi_per_cap * population_g[:, tf.newaxis]
+        if mediator is not None:
+            # Enters linearly, exactly as the ground-truth decomposition
+            # assumes. `mediator_contribution_gt` is the noiseless signal; the
+            # noise in MediatorConfig affects only the observed column, so a
+            # model has to contend with measurement error in the mediator
+            # without the ground truth being polluted by it.
+            kpi_per_cap = kpi_per_cap + mediator["mediator_contribution_gt"]
+
+        kpi_gt = kpi_per_cap * population_g[:, np.newaxis]
 
         # ---- Promo events (structural KPI lifts) -----------------------------
         baseline_kpi_gt = to_numpy(
-            kpi_per_cap_non_media * population_g[:, tf.newaxis]
+            kpi_per_cap_non_media * population_g[:, np.newaxis]
         )
         promo = apply_promo_events(
             cfg.promo_events, to_numpy(kpi_gt), rng,
@@ -429,7 +475,7 @@ class MeridianSimulator:
 
         # ---- KPI observation noise -------------------------------------------
         noise = apply_kpi_noise(promo["kpi_gt"], cfg.kpi_noise_pct, rng)
-        kpi_gt = tf.constant(noise["kpi_gt"], dtype=tf.float32)
+        kpi_gt = as_float(noise["kpi_gt"])
 
         # ---- Endogenous distractor variables ---------------------------------
         endog = simulate_endogenous_variables(
@@ -456,7 +502,7 @@ class MeridianSimulator:
         # consistent with the recorded roi_m ground truth.
         if cfg.experiments:
             beta_all_np = to_numpy(
-                tf.concat([media["beta_gm"], media["beta_grf"]], axis=-1)
+                np.concatenate([media["beta_gm"], media["beta_grf"]], axis=-1)
             )  # (n_geos, n_paid)
             contribution_gtm = (
                 to_numpy(media["all_media_transformed"])
@@ -486,8 +532,11 @@ class MeridianSimulator:
         kpi_transformer = meridian_tr.KpiTransformer(
             kpi=kpi_gt, population=population_g
         )
-        kpi_mean = float(kpi_transformer.population_scaled_mean.numpy())
-        kpi_std = float(kpi_transformer.population_scaled_stdev.numpy())
+        # These come from inside Meridian, so their concrete type follows its
+        # backend: a TF EagerTensor (which has `.numpy()`) or a JAX array
+        # (which does not). `as_float` normalises either one.
+        kpi_mean = float(as_float(kpi_transformer.population_scaled_mean))
+        kpi_std = float(as_float(kpi_transformer.population_scaled_stdev))
 
         gt: dict = {
             # Baseline
@@ -539,7 +588,7 @@ class MeridianSimulator:
             "beta_gorf": to_numpy(organic["beta_gorf"]) / kpi_std,
             # Spend (raw tensors for diagnostics)
             "cost_gtm": to_numpy(media["cost_gtm"]),
-            "total_spend": float(tf.reduce_sum(media["cost_gtm"]).numpy()),
+            "total_spend": float(np.sum(media["cost_gtm"])),
             # Promo events (structural lifts)
             "promo_events": promo["spec"],
             "promo_multiplier_gt": promo["multiplier_gt"],
@@ -557,6 +606,61 @@ class MeridianSimulator:
             "experiments": exp_sim["results"],
             "experiment_calibration": exp_sim["calibration"],
         }
+
+        # ---- Full-funnel ROI decomposition -----------------------------------
+        # `roi_m`/`roi_rf` above are the REMAINING (direct) ROIs: they are
+        # computed from the back-solved direct coefficients, which were solved
+        # against the non-mediated share. The indirect part is added here, and
+        # total = remaining + indirect holds exactly by construction because
+        # the mediator is linear in adstocked media.
+        if mediator is not None:
+            n_paid = len(paid_names_ordered)
+            remaining_roi = np.concatenate([
+                to_numpy(media["roi_m"]), to_numpy(media["roi_rf"]),
+            ]) if n_paid else np.zeros((0,))
+            indirect_roi = np.asarray(mediator["indirect_roi"], dtype=float)
+            total_roi = remaining_roi + indirect_roi
+
+            gt["mediator"] = {
+                "name": cfg.mediator.name,
+                "alpha": cfg.mediator.alpha,
+                "max_lag": cfg.mediator.max_lag,
+                "base": cfg.mediator.base,
+                "index_scale": mediator["index_scale"],
+                "index_scale_requested": cfg.mediator.index_scale,
+                "target_cv": cfg.mediator.target_cv,
+                "level_offset": mediator["level_offset"],
+                "warmup_periods": mediator["warmup_periods"],
+                "noise_pct": cfg.mediator.noise_pct,
+                "observed": cfg.mediator.include_in_output,
+                # Coefficient on the mediator in the per-capita KPI equation,
+                # and on Meridian's transformed KPI scale for comparability
+                # with the other recorded coefficients.
+                "coefficient": mediator["mediator_coefficient"],
+                "coefficient_scaled": (
+                    mediator["mediator_coefficient"] / kpi_std
+                ),
+                "theta": mediator["theta"],
+                "channel_names": list(paid_names_ordered),
+                "indirect_share_requested": mediator["indirect_share"],
+                "series_gt": to_numpy(mediator["mediator_gt"]),
+                "contribution_gt": to_numpy(
+                    mediator["mediator_contribution_gt"]
+                ),
+            }
+            # Headline decomposition, ordered media channels then R&F.
+            gt["roi_total"] = total_roi
+            gt["roi_remaining"] = remaining_roi
+            gt["roi_indirect"] = indirect_roi
+            gt["indirect_revenue"] = np.asarray(
+                mediator["indirect_revenue"], dtype=float
+            )
+            # Realized share, which can differ slightly from the requested
+            # share because `roi_m` is the REALIZED direct ROI rather than the
+            # target (the back-solve targets E[ROI], not the draw).
+            gt["indirect_share_realized"] = np.where(
+                total_roi > 0, indirect_roi / np.maximum(total_roi, 1e-12), 0.0
+            )
 
         # ---- Build output DataFrames / xarrays ------------------------------
         n_m = cfg.n_media_channels
@@ -595,6 +699,12 @@ class MeridianSimulator:
             extra_cols[name] = collinear["collinear_gtc"][:, :, j]
         for j, name in enumerate(endogenous_variable_names):
             extra_cols[name] = endog["endogenous_gtc"][:, :, j]
+        if mediator is not None and cfg.mediator.include_in_output:
+            # Emitted as a plain column: a modeller receives a branded-search
+            # style series and must decide what to do with it. Meridian's
+            # full-funnel recipe enters it as `organic_media` with
+            # `saturation_spec={name: "none"}` in stage 2.
+            extra_cols[cfg.mediator.name] = to_numpy(mediator["mediator_gt"])
 
         if extra_cols or any(
             p.include_flag_in_output for p in cfg.promo_events

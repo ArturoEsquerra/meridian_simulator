@@ -1,221 +1,166 @@
-# Meridian 2.x compatibility
+# Meridian versions and backends
 
-Google released **Meridian 2.0.0 on 2026-09-03**. It changed the default compute
-backend from TensorFlow to **JAX**. Because `meridian_simulator` builds
-TensorFlow tensors, that default is incompatible — and because a plain
-`pip install google-meridian` now resolves to 2.x, previously working notebooks
-started failing with no change on your side.
-
-## What you would see
-
-Depending on which boundary you hit first:
-
-```
-InvalidArgumentError: cannot compute Einsum as input #1(zero-based) was
-expected to be a float tensor but is a double tensor [Op:Einsum]
-```
-
-```
-TypeError: Error interpreting argument to <function true_divide> as an abstract
-array. The problematic value is of type
-<class 'tensorflow.python.framework.ops.EagerTensor'>
-```
-
-Both trace to the same cause. Under the JAX backend Meridian's float width is
-`np.float64 if jax.config.jax_enable_x64 else np.float32`, and its array ops are
-JAX functions that cannot consume TF tensors. Confirmed on a real 2.0.0 install:
-
-```
-DEFAULT backend: Backend.JAX
-np_float_dtype : <class 'numpy.float64'>
-knot weights   : float64
-```
-
-Since `meridian_simulator` 2.2.2, the JAX combination raises a `RuntimeError`
-naming the remedy instead of failing later with the messages above.
+`meridian_simulator` is **backend-agnostic**. It runs on Meridian 1.x and 2.x,
+on either of Meridian's compute backends, and a given seed produces the **same
+dataset on all of them**.
 
 ## Verified compatibility matrix
 
 | Meridian | Backend | Status |
 |---|---|---|
-| 1.x | TensorFlow (only backend) | ✅ Works |
-| 2.x | TensorFlow (`MERIDIAN_BACKEND=tensorflow`) | ✅ Works — output **bit-identical** to 1.x |
-| 2.x | JAX (2.x default) | ❌ Not supported |
+| 1.7.0 | TensorFlow (only backend) | Works — 106 tests pass |
+| 2.2.2 | TensorFlow (`MERIDIAN_BACKEND=tensorflow`) | Works — 106 tests pass |
+| 2.2.2 | JAX (the 2.x default) | Works — 106 tests pass |
 
-Every row was tested against a real install, not inferred.
+Every row is tested against a real install on every change, not inferred. The
+dependency pin is `google-meridian>=1.6,<3`; the upper bound exists because
+Meridian majors move its API (2.0 relocated `AdstockTransformer` and
+`HillTransformer` out of `model.transformers`), **not** because of the backend.
 
----
+## How this works
 
-## Option A — stay on Meridian 1.x (recommended)
+Meridian 2.0 changed the default compute backend from TensorFlow to JAX. That
+broke the simulator's earlier TensorFlow-based implementation, because JAX ops
+cannot consume TF tensors:
 
-This is the default and needs nothing from you: the package pins
-`google-meridian>=1.6,<2`.
+```
+TypeError: Error interpreting argument to <function true_divide> as an abstract
+array. The problematic value is of type
+<class 'tensorflow.python.framework.ops.EagerTensor'>
 
-```bash
-pip install -e /path/to/meridian_simulator      # brings Meridian 1.x
+TypeError: Cannot interpret 'tf.float32' as a data type
 ```
 
-In Colab, pin explicitly, because a bare install now resolves to 2.x:
+Rather than port TensorFlow → JAX, which would only have flipped which pairing
+breaks, the simulator was ported to **NumPy**. Two properties make that the
+durable choice:
+
+1. **NumPy is the universal donor at the Meridian boundary.** A TF tensor is
+   rejected by Meridian's JAX ops; a JAX array is rejected by its TF ops; a
+   numpy array is accepted by both. Verified directly against every transformer
+   the simulator calls.
+2. **The simulator never needed a tensor framework.** It is a forward
+   generative process — draw random numbers, apply adstock/Hill, sum. There
+   are no gradients, no `tf.function`, no Keras. The TensorFlow dependency was
+   inherited from Meridian's demo notebooks, not required by the maths.
+
+As a result the package declares **no `tensorflow` or
+`tensorflow-probability` dependency at all**. Meridian pulls in whichever
+framework its own backend needs.
+
+### Prior sampling
+
+One wrinkle needed solving. The simulator draws adstock/Hill parameters from
+Meridian's *own* `PriorDistribution`, so that the generative process uses
+exactly the priors the inference model assumes. But `dist.sample()` is not
+portable:
+
+```
+JAX backend:  dist.sample()       -> ValueError: Must provide JAX PRNGKey
+              dist.sample(seed=0) -> ValueError: TFP-on-JAX requires a
+                                     jax.random.PRNGKey `seed` arg
+TF backend:   dist.sample()       -> OK
+```
+
+Threading `jax.random.PRNGKey` objects through the simulator would have
+re-coupled it to one backend *and* made the dataset depend on which backend
+Meridian happened to select — the same seed yielding different data on
+different machines.
+
+Instead, `meridian_simulator.priors` uses **inverse-transform sampling**: draw
+uniforms from the simulator's own `np.random.Generator`, then push them through
+Meridian's own `quantile` method, which is deterministic and needs no PRNGKey.
+That gives exact prior semantics with no distribution reimplemented, plus a
+single RNG so output depends only on `seed`.
+
+See `tests/test_priors.py`, which reproduces the uniform stream and asserts the
+draws are bit-identical to `dist.quantile`, and separately checks the empirical
+distribution against `dist.cdf`.
+
+## Reproducibility across versions and backends
+
+Two different guarantees, and it matters which one you are relying on.
+
+**Within one environment: bit-identical.** The golden-master fixtures in
+`tests/golden/reference.json` are enforced exactly. See
+[Golden masters](#golden-masters) below.
+
+**Across versions or backends: numerically equivalent, not bit-identical.**
+
+| quantity | agreement across backends |
+|---|---|
+| population, unit value, trend, seasonality, knots, spend | **bit-identical** |
+| ground-truth ROI | 6e-8 relative |
+| KPI | up to 8e-6 relative |
+
+The KPI figure traces to Meridian computing in its own backend's float width —
+float32 on TensorFlow, float64 on JAX (which enables `x64` by default since
+2.0). Its `CenteringAndScalingTransformer` standardises a series by subtracting
+its mean, so a control with a large mean and small variation (a GDP index
+around 100, say) produces standardised values near zero whose relative
+precision is poor. Measured drift there is up to 7.9e-4 on the standardised
+values, which propagates to ~8e-6 on the KPI.
+
+This is Meridian's internal precision, not looseness in the simulator — every
+array the simulator itself produces compares exactly.
+
+Note also that **bit-identical output was never achievable across Meridian
+versions**, independent of this port: moving 1.7.0 → 2.2.2 on the *same*
+TensorFlow backend already shifts one KPI cell in 72 by a relative 9e-8, from
+an op-order change inside Meridian.
+
+### Forcing a backend
+
+Not necessary, but supported. Set the environment variable **before** importing
+Meridian — Meridian initialises its backend at import time:
 
 ```python
-%pip install -q "google-meridian<2"
-%pip install -q git+https://github.com/<you>/meridian_simulator.git
-```
-
-Verify:
-
-```python
-import importlib.metadata as md
-print(md.version("google-meridian"))     # expect 1.x
-```
-
----
-
-## Option B — run Meridian 2.x on its TensorFlow backend
-
-Use this if you need a 2.x feature. Output is bit-identical to 1.x, so existing
-datasets and recorded ground truth still reproduce.
-
-### Step 1 — use an isolated environment
-
-Meridian 2.x pulls `tensorflow>=2.21`, plus `jax`/`jaxlib` as **core**
-dependencies. Do not install it over a working 1.x environment.
-
-```bash
-python3 -m venv ~/venvs/meridian2          # Python >= 3.10
-source ~/venvs/meridian2/bin/activate
-python -m pip install --upgrade pip
-```
-
-> Create the venv **without** `--system-site-packages`. Inheriting an older
-> system `tensorflow-probability` shadows the pinned `tfp-nightly` and breaks
-> the JAX substrate import.
-
-### Step 2 — install Meridian 2.x
-
-```bash
-pip install "google-meridian==2.0.0"
-```
-
-Expect this warning — it is harmless:
-
-```
-WARNING: tfp-nightly 0.26.0.dev20260130 does not provide the extra 'substrates-jax'
-```
-
-Meridian 2.0.0 requests `tfp-nightly[substrates-jax]`, but that pinned nightly
-only declares the extras `jax`, `tf`, and `tfds`. pip warns and installs the
-base package; since `jax` and `jaxlib` are core dependencies of Meridian 2.x
-they arrive anyway, so nothing is actually missing.
-
-### Step 3 — install the simulator without disturbing the pin
-
-The simulator pins Meridian to `<2`, so install it with `--no-deps` to stop pip
-downgrading Meridian back to 1.x:
-
-```bash
-pip install --no-deps -e /path/to/meridian_simulator
-```
-
-### Step 4 — select the TensorFlow backend *first*
-
-Meridian fixes its backend **at import time**. The environment variable has no
-effect if `meridian` (or anything importing it) has already been imported.
-
-```python
-import os
-os.environ["MERIDIAN_BACKEND"] = "tensorflow"   # MUST be before any meridian import
-
-import meridian_simulator                       # safe now
-```
-
-In a notebook, put this in the **first cell**. If you set it later, restart the
-kernel — re-running the cell will not help.
-
-Or set it outside Python:
-
-```bash
-export MERIDIAN_BACKEND=tensorflow
-python your_script.py
-```
-
-### Step 5 — verify before you trust it
-
-```python
-import os
-os.environ["MERIDIAN_BACKEND"] = "tensorflow"
-
-import importlib.metadata as md
-from meridian.backend import config as bcfg
-from meridian import backend
-from meridian_simulator.utils import check_meridian_compat
-
-print("meridian      :", md.version("google-meridian"))   # 2.0.0
-print("active backend:", bcfg.get_backend())              # Backend.TENSORFLOW
-print("float dtype   :", backend.np_float_dtype)          # numpy.float32
-print("compat        :", check_meridian_compat(warn=False))
-# {'version': '2.0.0', 'major': 2, 'backend': 'tensorflow', 'validated': True}
-```
-
-If `active backend` says `Backend.JAX`, the variable was set too late.
-
-### Step 6 — confirm reproducibility
-
-This exact config produces the same ROIs on 1.7.0 and on 2.0.0 + TF backend:
-
-```python
-from meridian_simulator import (
-    MeridianSimulator, SimulationConfig, MediaChannelConfig,
-)
-
-r = MeridianSimulator(SimulationConfig(
-    n_times=52, n_geos=3, seed=42,
-    media_channels=[
-        MediaChannelConfig(name="search", target_roi=3.0),
-        MediaChannelConfig(name="tv", target_roi=0.8),
-    ],
-)).run()
-
-print(dict(zip(r.channel_names, r.ground_truth["roi_m"].round(3))))
-# {'search': 2.947, 'tv': 0.805}   <- identical on 1.x and 2.x+TF
-```
-
-If you see those two numbers, your environment is sound.
-
----
-
-## Colab recipe for Option B
-
-```python
-# Cell 1 — set the backend before anything imports meridian
 import os
 os.environ["MERIDIAN_BACKEND"] = "tensorflow"
-
-# Cell 2 — install (restart the runtime afterwards if prompted)
-%pip install -q "google-meridian==2.0.0"
-%pip install -q --no-deps git+https://github.com/<you>/meridian_simulator.git
-
-# Cell 3 — if the runtime restarted, re-run Cell 1 FIRST, then verify
-from meridian.backend import config as bcfg
-print(bcfg.get_backend())        # must print Backend.TENSORFLOW
+import meridian          # must come after the line above
 ```
 
-A runtime restart clears the environment variable, so Cell 1 must run again
-before any Meridian import.
+`MERIDIAN_ENABLE_JAX_X64` (default `"true"`) controls JAX's float width.
 
-## Troubleshooting
+## Golden masters
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| `RuntimeError: ... running on its JAX backend` | Variable set late, or not at all | Set it in the first cell, restart the kernel |
-| `cannot compute Einsum ... double tensor` | simulator < 2.2.1 with Meridian 2.x | Upgrade the simulator |
-| `AttributeError: module 'jax.interpreters.xla' has no attribute ...` | Old system `tensorflow-probability` shadowing the pinned nightly | Rebuild the venv without `--system-site-packages` |
-| pip downgrades Meridian to 1.x | The simulator's `<2` pin | Install the simulator with `--no-deps` |
-| `does not provide the extra 'substrates-jax'` | Meridian 2.0.0 packaging quirk | Harmless — ignore |
+The simulator's output values are pinned for a set of `(config, seed)`
+scenarios, so a refactor, dependency bump or backend change cannot silently
+alter the generative process.
 
-## Why the pin stays at `<2`
+```bash
+python tests/bless_golden.py --check            # compare against fixtures
+python tests/bless_golden.py --write            # re-record (deliberate changes only)
+python tests/bless_golden.py --check --rtol 1e-4  # looser, for cross-backend work
+```
 
-Meridian 2.x works only on a non-default backend that must be selected before
-import — a fragile requirement to impose on every user. Keeping
-`google-meridian>=1.6,<2` means a plain `pip install` always yields a working
-environment; 2.x remains available opt-in via the steps above.
+Comparison is tight (`rtol=1e-6`) in the environment the fixtures were recorded
+in, and looser (`rtol=1e-4`) when the running environment differs, which covers
+Meridian's internal float width as described above. Structure — channel names
+and their ordering — is always compared **exactly**, because a reordering
+misattributes ROI downstream even when every value is intact.
+
+`tests/golden/legacy-tf-engine.json` preserves the output of the pre-NumPy
+TensorFlow engine, so figures published from it remain reproducible and
+auditable.
+
+> **If a golden master fails, do not re-bless it to make the suite green.**
+> Establish why the numbers moved first. Re-blessing is for deliberate,
+> understood changes.
+
+## Migration notes
+
+If you are coming from a pre-NumPy version of this package:
+
+- **Existing seeds produce different datasets.** Unavoidable: TensorFlow uses
+  Philox, NumPy uses PCG64, JAX uses Threefry — three different streams, so no
+  RNG substitution can preserve values. Old numbers live on in
+  `tests/golden/legacy-tf-engine.json`.
+- **The API is unchanged.** Same config classes, same `run()`, same
+  `SimulationResult`. Arrays are now `np.ndarray` rather than `tf.Tensor`,
+  which matters only if you were calling `.numpy()` on them yourself.
+- **`MERIDIAN_BACKEND=tensorflow` is no longer required**, and the old
+  `RuntimeError` that refused the JAX backend is gone.
+- **Do not copy `population_scaled_controls` from Google's demo notebooks** when
+  fitting simulated data. See
+  [Population and geo heterogeneity](population.md#population-scaled-controls).

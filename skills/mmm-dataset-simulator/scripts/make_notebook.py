@@ -17,9 +17,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+_VENDOR = (pathlib.Path(__file__).resolve().parent.parent
+           / "resources" / "vendor" / "analyzer_full_funnel.py")
+
+
+def _load_vendored_analyzer() -> str:
+    """The vendored AnalyzerFullFunnel source, for inlining into a notebook.
+
+    Inlined rather than imported so the generated notebook is self-contained on
+    Colab, and because Google's documentation specifies copying the class.
+    """
+    if not _VENDOR.exists():
+        raise SystemExit(
+            f"missing vendored analyzer at {_VENDOR}. It is required to build "
+            f"a full-funnel notebook; re-vendor it from "
+            f"https://github.com/google/meridian/blob/main/demo/"
+            f"Meridian_Full_Funnel.ipynb"
+        )
+    return _VENDOR.read_text().rstrip("\n")
+
+
+_VENDORED_ANALYZER = ""
 
 
 def nb_md(src: str) -> dict:
@@ -32,6 +56,9 @@ def nb_code(src: str) -> dict:
 
 
 def build(spec: dict, draws: int, chains: int, use_grader: bool) -> dict:
+    global _VENDORED_ANALYZER
+    if spec.get("brand_mediator") and not _VENDORED_ANALYZER:
+        _VENDORED_ANALYZER = _load_vendored_analyzer()
     cells: list[dict] = []
 
     rf_names = [c["name"] for c in spec["channels"] if c["kind"] == "rf"]
@@ -807,6 +834,239 @@ calibrating hard on it pulls the posterior the wrong way.
 The ground-truth parameters live in `result.ground_truth` in memory. If you are
 handing this dataset to someone to model blind, give them **only the CSV**.
 """))
+
+
+    # ---------------------------------------------------------------------
+    # Full funnel (only when the spec configures a brand mediator)
+    # ---------------------------------------------------------------------
+    med = spec.get("brand_mediator")
+    if med is not None:
+        brand_channels = [c for c, sh in med["indirect_share"].items()
+                          if float(sh) > 0]
+        med_name = med["name"]
+
+        cells.append(nb_md(f"""
+---
+
+## Full funnel: splitting each channel's ROI into brand-mediated and direct
+
+The single-stage model above estimates each channel's **total** ROI. It cannot
+say how much of that total arrived *via brand equity* — and in this dataset a
+large share did:
+
+{chr(10).join(f"* `{c}` — {float(med['indirect_share'][c]):.0%} of its effect runs through `{med_name}`" for c in brand_channels)}
+
+Meridian's full-funnel feature recovers that split with two sequential models:
+
+| | KPI | Media | Mediator role |
+|---|---|---|---|
+| **Stage 1** | `{med_name}` | brand channels only | — (it is the KPI) |
+| **Stage 2** | `conversions` | all paid channels | `organic_media`, saturation `"none"` |
+
+Then `total ROI = indirect + remaining`.
+
+**Why validate this at all?** The split is unobservable in real data — no
+experiment reveals how much of a channel's effect came through brand equity,
+because you cannot hold brand equity fixed while varying media. And
+`AnalyzerFullFunnel`, the class that computes it, is **not part of the Meridian
+library**: Google's docs instruct you to copy it into your own code. So the
+analysis path has no test suite behind it. Here the true split is known, so it
+can be checked.
+"""))
+
+        cells.append(nb_code(f"""
+# Ground truth: the split Meridian has to recover.
+gt_ff = result.ground_truth
+truth_ff = pd.DataFrame({{
+    'channel': PAID,
+    'indirect_true': gt_ff['roi_indirect'],
+    'remaining_true': gt_ff['roi_remaining'],
+    'total_true': gt_ff['roi_total'],
+}})
+print(truth_ff.round(4).to_string(index=False))
+
+# Holds exactly, by construction: the mediator is linear in adstocked media.
+assert np.allclose(gt_ff['roi_total'],
+                   gt_ff['roi_remaining'] + gt_ff['roi_indirect'],
+                   rtol=0, atol=0)
+print()
+print('identity total == remaining + indirect holds exactly')
+
+MEDIATOR_COL   = {med_name!r}
+BRAND_CHANNELS = {brand_channels!r}
+print('Stage 1 channels:', BRAND_CHANNELS)
+"""))
+
+        cells.append(nb_code(f"""
+# --- Stage 1: brand media -> the mediator -----------------------------------
+# The mediator is the KPI here. `kpi_type='non_revenue'` with NO
+# `revenue_per_kpi`: Stage 1 explains an index, not money. Meridian will warn
+# that it is falling back to a default total-media-contribution prior; that is
+# expected. We leave the default rather than setting it from ground truth,
+# which would be marking our own homework.
+def _vol_cols(channels):
+    vol = []
+    for c in channels:
+        vol.append(f'{{c}}_impression' if f'{{c}}_impression' in data.columns
+                   else f'{{c}}_reach')
+    return vol, [f'{{c}}_spend' for c in channels]
+
+s1_vol, s1_spend = _vol_cols(BRAND_CHANNELS)
+
+data1 = (input_data_builder.DataFrameInputDataBuilder(kpi_type='non_revenue')
+         .with_kpi(data, kpi_col=MEDIATOR_COL)
+         .with_population(data)
+         .with_media(data, media_cols=s1_vol, media_spend_cols=s1_spend,
+                     media_channels=BRAND_CHANNELS)
+         .build())
+
+# NOTE: no `population_scaled_controls` anywhere in this notebook. Meridian's
+# demos set it for query-volume controls, which is right for real COUNT data.
+# The simulator's controls are INDICES -- same scale in every geo -- so
+# dividing by population imposes a rescaling the generative process never had
+# and the control coefficient stops being identified. Measured: max R-hat 4.15
+# with it, 1.01 without (8.33 vs 1.01 with no mediator at all).
+mmm1 = meridian_model.Meridian(
+    input_data=data1,
+    model_spec=model_spec.ModelSpec(knots={spec['baseline']['knots']}))
+mmm1.sample_prior(500)
+mmm1.sample_posterior(n_chains={chains}, n_adapt=N_ADAPT, n_burnin=N_BURNIN,
+                      n_keep={draws}, seed=42)
+
+an1 = analyzer.Analyzer(mmm1)
+r1 = max_rhat(an1)
+print(f'Stage 1 max R-hat = {{r1:.3f}}', 'OK' if r1 < 1.1 else 'NOT CONVERGED')
+"""))
+
+        cells.append(nb_code(f"""
+# --- Stage 2: all media + the mediator -> KPI -------------------------------
+# Two hard requirements, both validated by AnalyzerFullFunnel:
+#   1. the mediator enters as `organic_media`, NOT as a control. As a control
+#      it absorbs the mediated effect with no way to attribute it back.
+#   2. its saturation must be 'none' -- it has to be linear in the KPI.
+s2_vol, s2_spend = _vol_cols(PAID)
+
+_b2 = (input_data_builder.DataFrameInputDataBuilder(kpi_type='non_revenue')
+       .with_kpi(data, kpi_col='conversions')
+       .with_revenue_per_kpi(data, revenue_per_kpi_col='revenue_per_conversion')
+       .with_population(data)
+       .with_media(data, media_cols=s2_vol, media_spend_cols=s2_spend,
+                   media_channels=PAID))
+if CONTROLS:
+    _b2 = _b2.with_controls(data,
+                            control_cols=[f'{{c}}_control' for c in CONTROLS])
+_b2 = _b2.with_organic_media(data, organic_media_cols=[MEDIATOR_COL],
+                             organic_media_channels=[MEDIATOR_COL])
+
+mmm2 = meridian_model.Meridian(
+    input_data=_b2.build(),
+    model_spec=model_spec.ModelSpec(
+        knots={spec['baseline']['knots']},
+        saturation_spec={{MEDIATOR_COL: 'none'}},
+    ))
+mmm2.sample_prior(500)
+mmm2.sample_posterior(n_chains={chains}, n_adapt=N_ADAPT, n_burnin=N_BURNIN,
+                      n_keep={draws}, seed=42)
+
+an2 = analyzer.Analyzer(mmm2)
+r2 = max_rhat(an2)
+print(f'Stage 2 max R-hat = {{r2:.3f}}', 'OK' if r2 < 1.1 else 'NOT CONVERGED')
+if max(r1, r2) >= 1.1:
+    print('Full funnel needs BOTH stages converged, and Stage 1 error')
+    print('propagates into every indirect estimate. Do not read the split below.')
+"""))
+
+        cells.append(nb_code(
+            "# @title AnalyzerFullFunnel - vendored verbatim from Google's demo "
+            "notebook (Apache-2.0)\n"
+            "# Source: https://github.com/google/meridian/blob/main/demo/"
+            "Meridian_Full_Funnel.ipynb\n"
+            "# NOT part of the installed library: Google's docs instruct users "
+            "to copy this\n"
+            "# class into their own workflows, which is exactly why it is worth "
+            "validating.\n"
+            "# Reproduced unmodified. Re-vendor rather than patch if Google "
+            "updates the demo.\n"
+            + _VENDORED_ANALYZER))
+
+        cells.append(nb_code("""
+aff = AnalyzerFullFunnel(meridian=mmm2,
+                         mediator_models={MEDIATOR_COL: mmm1})
+print('AnalyzerFullFunnel built; two-stage validation passed.')
+
+spend_total = np.array([float(data[f'{c}_spend'].sum()) for c in PAID])
+
+
+def roi_draws(effect_type):
+    out = aff.incremental_outcome(use_posterior=True, effect_type=effect_type,
+                                  include_non_paid_channels=False)
+    arr = np.asarray(out, dtype=float)
+    return arr.reshape(-1, arr.shape[-1]) / spend_total[np.newaxis, :]
+
+
+d_ind = roi_draws('indirect')
+d_rem = roi_draws('remaining')
+d_tot = d_ind + d_rem
+
+comp = pd.DataFrame({
+    'channel': PAID,
+    'indirect_est': d_ind.mean(axis=0),
+    'indirect_true': gt_ff['roi_indirect'],
+    'remaining_est': d_rem.mean(axis=0),
+    'remaining_true': gt_ff['roi_remaining'],
+    'total_est': d_tot.mean(axis=0),
+    'total_true': gt_ff['roi_total'],
+})
+comp['indirect_err'] = comp.indirect_est - comp.indirect_true
+comp['total_err_pct'] = 100 * (comp.total_est / comp.total_true - 1)
+print('=== FULL-FUNNEL DECOMPOSITION vs GROUND TRUTH ===')
+print(comp.round(3).to_string(index=False))
+
+print()
+print('=== 90% credible interval coverage ===')
+for lbl, draws_, true_ in (('indirect', d_ind, gt_ff['roi_indirect']),
+                           ('remaining', d_rem, gt_ff['roi_remaining']),
+                           ('total', d_tot, gt_ff['roi_total'])):
+    lo = np.percentile(draws_, 5, axis=0)
+    hi = np.percentile(draws_, 95, axis=0)
+    print(f'  {lbl:10s} ' + '  '.join(
+        f"{PAID[i]}={'HIT' if lo[i] <= true_[i] <= hi[i] else 'MISS'}"
+        for i in range(len(PAID))))
+"""))
+
+        cells.append(nb_code("""
+# The sharpest check: channels with NO true brand pathway must not be
+# credited with one. A false brand effect is the error most likely to
+# misdirect budget toward upper funnel.
+zero_path = [c for c in PAID if c not in BRAND_CHANNELS]
+if zero_path:
+    print('Channels with no true brand pathway (true indirect == 0):')
+    for c in zero_path:
+        i = PAID.index(c)
+        lo, hi = np.percentile(d_ind[:, i], [5, 95])
+        print(f'  {c:<22} est {d_ind[:, i].mean():+.3f}  '
+              f'90% CI [{lo:+.3f}, {hi:+.3f}]  '
+              f'P(>0.1) = {float((d_ind[:, i] > 0.1).mean()):.3f}')
+
+# What the single-stage model above missed. It estimates the TOTAL, so compare
+# it against total_true -- and see whether it understates the mediated channels.
+single = np.asarray(mmm_analyzer.roi(), dtype=float).reshape(-1, len(PAID))
+cmp2 = pd.DataFrame({
+    'channel': PAID,
+    'single_stage_est': single.mean(axis=0),
+    'full_funnel_est': d_tot.mean(axis=0),
+    'total_true': gt_ff['roi_total'],
+})
+cmp2['single_err_pct'] = 100 * (cmp2.single_stage_est / cmp2.total_true - 1)
+cmp2['funnel_err_pct'] = 100 * (cmp2.full_funnel_est / cmp2.total_true - 1)
+print()
+print('=== TOTAL ROI: single-stage vs full funnel ===')
+print(cmp2.round(3).to_string(index=False))
+print()
+print(f"mean |error|:  single-stage {cmp2.single_err_pct.abs().mean():.1f}%"
+      f"   full funnel {cmp2.funnel_err_pct.abs().mean():.1f}%")
+"""))
+
 
     return {
         "cells": cells,

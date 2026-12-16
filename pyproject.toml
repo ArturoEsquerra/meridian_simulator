@@ -4,22 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meridian-simulator"
-version = "2.2.2"
+version = "3.0.0"
 description = "Simulate Meridian-compatible Marketing Mix Model datasets with full control over ROI, adstock, saturation, baseline structure, and all channel types."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"
 dependencies = [
-    # Pinned to 1.x: Meridian 2.0 (2026-09-03) switched its default backend to
-    # JAX, whose float width can be float64. The simulator is TensorFlow-based
-    # and is validated against 1.x only. See CHANGELOG 2.2.1.
-    "google-meridian>=1.6,<2",
-    "tensorflow>=2.16",
-    "tensorflow-probability>=0.24",
-    "numpy>=2.0",
-    "pandas>=2.2",
-    "xarray>=2024.1",
-    "matplotlib>=3.8",
+    # Meridian is called for its transformers, knot interpolation and prior
+    # distributions, so the generative process matches the inference model.
+    # Both backends work: the simulator hands Meridian numpy (the only array
+    # type TF and JAX both accept) and draws all randomness from its own
+    # np.random.Generator. Verified end to end against 1.7.0+TF, 2.2.2+TF and
+    # 2.2.2+JAX. Capped below 3 because Meridian majors move its API: 2.0
+    # relocated AdstockTransformer/HillTransformer out of model.transformers.
+    "google-meridian>=1.6,<3",
+    # No tensorflow / tensorflow-probability requirement: the simulator no
+    # longer imports either. Meridian pulls in whichever framework its own
+    # backend needs.
+    "numpy>=2.0", "pandas>=2.2", "xarray>=2024.1",
 ]
 
 [project.optional-dependencies]

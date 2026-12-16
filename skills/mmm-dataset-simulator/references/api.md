@@ -190,3 +190,41 @@ Meridian before it is combined with simulator tensors — it normalises numpy
 (any precision), TF tensors, JAX arrays and Python scalars to `float32`. Route
 Meridian-produced arrays through it; that is what makes the 2.x TensorFlow
 backend work.
+
+---
+
+## MediatorConfig (full funnel)
+
+Set via the spec's `brand_mediator` block; `simulate.py` maps it onto this
+dataclass. Fields: `name`, `indirect_share` (channel → fraction in `[0, 1)`),
+`alpha`, `max_lag`, `base`, `index_scale`, `target_cv`, `noise_pct`,
+`include_in_output`.
+
+With a mediator present, each channel's `target_roi` is its **TOTAL** ROI and
+the direct coefficient is back-solved against `1 - indirect_share`.
+
+### Ground-truth keys it adds
+
+| Key | Meaning |
+|---|---|
+| `roi_total` | True TOTAL ROI per paid channel — **the headline** |
+| `roi_remaining` | Direct (non-mediated) ROI. Equals `roi_m` / `roi_rf`. |
+| `roi_indirect` | ROI routed through the mediator |
+| `indirect_revenue` | Indirect incremental revenue |
+| `indirect_share_realized` | `roi_indirect / roi_total` |
+| `mediator` | Metadata dict: solved `theta`, `channel_names`, `coefficient`, `series_gt` (emitted, noisy) and `contribution_gt` (noiseless) |
+
+`roi_total == roi_remaining + roi_indirect` exactly (`atol=0`).
+
+**Scoring trap:** `roi_m` / `roi_rf` are the *remaining* ROIs in a mediated
+run. Comparing them against the configured total target reports a large false
+miss — on a 55%-mediated channel it read "54% off" when the run was exactly
+right. Use `roi_total`.
+
+## Population and geo intensity
+
+`BaselineConfig.heterogeneous_population`, `population_cv`,
+`population_values`; and `geo_intensity_cv` / `geo_intensity_pop_corr` on each
+channel config. All default to the simulator's historical behaviour and consume
+no extra randomness when left alone, so existing specs reproduce exactly. See
+`resources/spec.reference.md` for the spec-level fields and measured effects.

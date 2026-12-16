@@ -46,8 +46,9 @@ Top-level configuration for the Meridian dataset simulator.
 | `endogenous_variables` | `list[EndogenousVariableConfig]` | `[]` | List of endogenous distractor variable configs. Driven by lagged media activity or the KPI itself; no causal effect on KPI. |
 | `promo_events` | `list[PromoEventConfig]` | `[]` | List of promotional event configs.  Each applies a multiplicative structural lift to the KPI on its event weeks. |
 | `experiments` | `list[ExperimentConfig]` | `[]` | List of incrementality experiment configs.  Each simulates a lift study measuring a paid channel's true window ROI, reported with configurable noise/bias and converted to Meridian-ready calibration priors in the ground truth. |
+| `mediator` | `Optional[MediatorConfig]` | `None` | Optional brand-equity mediator for full-funnel modeling. When set, each paid channel's `target_roi` is its TOTAL ROI and is split into indirect (via the mediator) and remaining (direct) parts per `MediatorConfig.indirect_share`. |
 | `kpi_noise_pct` | `float` | `0.0` | Coefficient of variation of multiplicative observation noise applied to the FINAL KPI: `kpi *= (1 + N(0, kpi_noise_pct))`. 0.0 disables it.  This is the main knob for how noisy sales data are relative to signal; `baseline.noise_std` remains available as additive per-capita noise inside the baseline.  Typical values: 0.01 (very clean) to 0.10 (noisy real-world data). |
-| `baseline` | `BaselineConfig` | `BaselineConfig(tau_mean=15.0, tau_std=1.2, n_knots=None, knot_std=2.0, trend_slope=0.0, seasonality=[], noise_std=0.5, unit_value_low=0.0345, unit_value_high=0.0355, population_low=100000.0, population_high=1000000.0)` | Baseline (intercept + trend + seasonality) config. |
+| `baseline` | `BaselineConfig` | `BaselineConfig(tau_mean=15.0, tau_std=1.2, n_knots=None, knot_std=2.0, trend_slope=0.0, seasonality=[], noise_std=0.5, unit_value_low=0.0345, unit_value_high=0.0355, population_low=100000.0, population_high=1000000.0, heterogeneous_population=False, population_cv=1.1, population_values=None)` | Baseline (intercept + trend + seasonality) config. |
 
 ### `MediaChannelConfig`
 
@@ -69,6 +70,8 @@ Configuration for a single paid impression-based media channel.
 | `impression_mean_time` | `float` | `0.8` | Mean time effect used to draw impressions. |
 | `impression_std` | `float` | `0.5` | Std of the geo-time idiosyncratic impression noise. |
 | `seasonal_flighting` | `float` | `0.0` | Strength in [0, 1] of demand-synchronized media flighting.  0.0 (default) draws media activity independently of the baseline seasonality — the historical behavior.  Positive values modulate the channel's weekly activity with the baseline seasonal wave (media planners buying INTO high season), creating realistic media–seasonality confounding that tests whether an analyst's knot/control choices can separate media from demand. |
+| `geo_intensity_cv` | `float` | `0.0` | Cross-geo variation in this channel's media intensity (spend and impressions PER CAPITA), as a coefficient of variation. **Default 0.0, which is an exact no-op** -- it consumes no randomness, so existing seeds and golden masters reproduce bit-for-bit. Why you may want it non-zero: impressions are built as `ipc x population` from an `ipc` distribution shared across geos, which makes media volume almost a deterministic function of population. Measured on a default 20-geo run: corr(population, spend) = +0.996 per-capita spend CV     = 3.7%   (population CV = 43%) So every geo is the same market scaled, and the geo dimension behaves closer to replication than to 20 distinct markets. Real DMAs differ substantially -- regional campaigns, test markets, uneven allocation. Geo-level MMM identifies response curves largely from that cross-geo contrast, so with 0.0 the geo dimension carries little independent information about media response. A value around 0.3-0.4 gives realistic spread. The multiplier is mean-1 normalised, so total volume (and therefore the spend calibration) is unaffected. |
+| `geo_intensity_pop_corr` | `float` | `0.0` | Correlation between this channel's per-capita intensity and log population, in [-1, 1]. Non-zero creates genuine population-media confounding: positive means larger geos are targeted harder per capita (urban skew), which is realistic and is a confounder the simulator otherwise cannot produce. Only has an effect when `geo_intensity_cv > 0`. |
 
 ### `RFChannelConfig`
 
@@ -92,6 +95,8 @@ All adstock/Hill parameters apply to the frequency dimension.
 | `impression_mean_time` | `float` | `0.8` | Time-level impression mean. |
 | `impression_std` | `float` | `0.5` | Geo-time idiosyncratic impression std. |
 | `seasonal_flighting` | `float` | `0.0` |  |
+| `geo_intensity_cv` | `float` | `0.0` | Cross-geo variation in this channel's media intensity (spend and impressions PER CAPITA), as a coefficient of variation. **Default 0.0, which is an exact no-op** -- it consumes no randomness, so existing seeds and golden masters reproduce bit-for-bit. Why you may want it non-zero: impressions are built as `ipc x population` from an `ipc` distribution shared across geos, which makes media volume almost a deterministic function of population. Measured on a default 20-geo run: corr(population, spend) = +0.996 per-capita spend CV     = 3.7%   (population CV = 43%) So every geo is the same market scaled, and the geo dimension behaves closer to replication than to 20 distinct markets. Real DMAs differ substantially -- regional campaigns, test markets, uneven allocation. Geo-level MMM identifies response curves largely from that cross-geo contrast, so with 0.0 the geo dimension carries little independent information about media response. A value around 0.3-0.4 gives realistic spread. The multiplier is mean-1 normalised, so total volume (and therefore the spend calibration) is unaffected. |
+| `geo_intensity_pop_corr` | `float` | `0.0` | Correlation between this channel's per-capita intensity and log population, in [-1, 1]. Non-zero creates genuine population-media confounding: positive means larger geos are targeted harder per capita (urban skew), which is realistic and is a confounder the simulator otherwise cannot produce. Only has an effect when `geo_intensity_cv > 0`. |
 
 ### `OrganicMediaChannelConfig`
 
@@ -111,6 +116,8 @@ Organic channels affect KPI but have no associated spend/CPM.
 | `impression_mean_channel` | `float` | `0.8` | Channel impression mean. |
 | `impression_mean_time` | `float` | `0.6` | Time impression mean. |
 | `impression_std` | `float` | `0.4` | Geo-time noise std. |
+| `geo_intensity_cv` | `float` | `0.0` |  |
+| `geo_intensity_pop_corr` | `float` | `0.0` |  |
 
 ### `OrganicRFChannelConfig`
 
@@ -128,6 +135,8 @@ Configuration for an organic reach-and-frequency channel.
 | `impression_mean_channel` | `float` | `0.8` |  |
 | `impression_mean_time` | `float` | `0.6` |  |
 | `impression_std` | `float` | `0.4` |  |
+| `geo_intensity_cv` | `float` | `0.0` |  |
+| `geo_intensity_pop_corr` | `float` | `0.0` |  |
 
 ### `NonMediaChannelConfig`
 
@@ -255,6 +264,53 @@ and windowed experiments additionally produce the
 | `se_pct` | `float` | `0.15` | Relative precision of the study — the standard error as a fraction of the true ROI. 0.10 is a tight, well-powered geo experiment; 0.30 is a small or noisy study. |
 | `bias_pct` | `float` | `0.0` | Systematic bias of the study as a fraction of true ROI. 0.0 = unbiased. Negative values model the common real-world case of short-horizon experiments missing long-term/adstocked effects (e.g. -0.20 = the study captures only 80% of true incrementality). A deliberately biased experiment is a calibration TRAP: analysts who calibrate hard on it pull the posterior toward the wrong ROI. |
 
+### `MediatorConfig`
+
+Configuration for a brand-equity mediator (full-funnel modeling).
+
+A mediator is an intermediate outcome that media moves and that in turn
+moves the KPI -- brand equity measured by branded search volume being the
+canonical case. It is the structure behind Meridian's full-funnel feature,
+where total media effect decomposes into:
+
+    total = indirect  (media -> mediator -> KPI)
+          + remaining (media -> KPI directly)
+
+Contrast with :class:`EndogenousVariableConfig`, which builds a
+structurally similar series but with **zero** causal effect on the KPI --
+that one is a trap, where conditioning on it destroys ROI estimates. A
+mediator is the opposite: a real causal pathway that a correctly specified
+full-funnel model should recover and a single-stage model will understate.
+Both can coexist in one dataset, which is a sharp test of whether a
+modeller can tell them apart -- they look nearly identical in the data.
+
+How the series is built
+-----------------------
+The mediator is **linear** in each driver's adstocked media, which is what
+makes the ground-truth decomposition exact rather than approximate::
+
+    A_j      = adstock(transformed_media_j; alpha)     [carryover only]
+    mediator = base + index_scale * (sum_j theta_j * A_j) + noise
+
+``theta_j`` is not set by hand: it is solved so that channel ``j``
+contributes exactly ``indirect_share[j]`` of its own total ROI through the
+mediator. The channel's direct coefficient is then back-solved against the
+remaining ``1 - indirect_share[j]``, so ``target_roi`` keeps meaning the
+channel's TOTAL ROI. This is the semantics a research design wants: "YouTube
+truly returns 2.1x in total, of which 40% is brand-mediated."
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | `'branded_search_index'` | Output column label. Defaults to a branded-search style name. Emitted as a control column, since that is how a modeller receives it; Meridian's own recipe then enters it as `organic_media` with `saturation_spec={name: "none"}` in stage 2. |
+| `indirect_share` | `dict[str, float]` | `{}` | Mapping of paid channel name -> fraction of that channel's total effect that flows through the mediator, each in [0, 1). A channel absent from the mapping has no indirect path. Exactly 1.0 is rejected: it would leave no direct effect to back-solve and makes the channel's direct coefficient undefined. |
+| `alpha` | `float` | `0.8` | Adstock (carryover) rate for the media -> mediator path, in [0, 1). Brand effects usually decay more slowly than response effects, so this is typically higher than a channel's own alpha. |
+| `max_lag` | `int` | `13` | Adstock window for the media -> mediator path. |
+| `base` | `float` | `100.0` | Additive level of the emitted series (an index-like level). |
+| `index_scale` | `float` | `1.0` | Multiplier on the media-driven part of the series. Changes the units the mediator is reported in without altering the causal decomposition, because the KPI coefficient absorbs it exactly. |
+| `target_cv` | `Optional[float]` | `0.15` | Optional target coefficient of variation for the emitted series, measured on the POST-WARM-UP window (see the note on adstock warm-up below). When set, `index_scale` is SOLVED so the series has this much relative variation, and the configured `index_scale` is ignored. Use this rather than tuning `index_scale` by hand: the media-driven signal is small in KPI-per-capita units, so a raw `index_scale` of 1.0 yields an implausibly flat index (e.g. 100.1 to 100.9). A real branded-search index moves on the order of 0.10-0.25. Because the KPI coefficient absorbs the scale exactly, this changes only how the series is reported, never the ROI decomposition. |
+| `noise_pct` | `float` | `0.0` | Multiplicative observation noise on the mediator, `mediator *= (1 + N(0, noise_pct))`. Noise enters the *measured* series only; the recorded ground-truth decomposition is computed from the noiseless signal, which is what a model is trying to recover. |
+| `include_in_output` | `bool` | `True` | Emit the mediator column in the participant-facing table. Set False to withhold it, which makes the mediated effect unobservable and is a useful control condition. |
+
 ### `BaselineConfig`
 
 Configuration for the baseline (intercept + trend + seasonality) component.
@@ -270,8 +326,11 @@ Configuration for the baseline (intercept + trend + seasonality) component.
 | `noise_std` | `float` | `0.5` | Std of the iid residual error term epsilon_gt. |
 | `unit_value_low` | `float` | `0.0345` | Lower bound for revenue-per-KPI unit. |
 | `unit_value_high` | `float` | `0.0355` | Upper bound for revenue-per-KPI unit. |
-| `population_low` | `float` | `100000.0` | Lower bound for geo population (drawn Uniform). |
-| `population_high` | `float` | `1000000.0` | Upper bound for geo population (drawn Uniform). |
+| `population_low` | `float` | `100000.0` | Lower bound for geo population (drawn Uniform when `heterogeneous_population` is False). |
+| `population_high` | `float` | `1000000.0` | Upper bound for geo population (drawn Uniform when `heterogeneous_population` is False). |
+| `heterogeneous_population` | `bool` | `False` | Opt in to a realistically skewed population distribution. **Default False, which preserves the historical Uniform draw exactly** -- same values, same RNG consumption, so existing seeds and golden masters reproduce bit-for-bit. Real geo populations are heavily right-skewed; a Uniform draw is not. Measured (averaged over 12 seeds, 50 geos, `population_cv=1.1`): \| distribution \| max/min \| CV \| Gini \| \|---\|---\|---\|---\| \| `Uniform(1e5, 1e6)` (legacy) \| 9.6 \| 0.47 \| 0.27 \| \| **this option** \| **67.3** \| **1.00** \| **0.46** \| \| real, 50 US states \| 67.2 \| 1.14 \| 0.52 \| The max/min ratio matches real data closely; CV and Gini land slightly low, because pinning the log-scale shape reaches the target arithmetic CV only asymptotically. Raise `population_cv` to roughly 1.3 if you want CV and Gini to match instead of the ratio. Population is drawn with the same MEAN as the legacy uniform range, `(low + high) / 2`, so totals stay comparable and only the spread changes. The gap is smaller at small geo counts: for the 20 largest US states the real CV is 0.68, so this matters most for runs with many geos. |
+| `population_cv` | `float` | `1.1` | Target coefficient of variation of the population distribution when `heterogeneous_population` is True. The default 1.1 reproduces the 50-state max/min ratio; see the table above for what it delivers on each statistic. The realised CV is close to but not exactly this value -- for a heavy-tailed variable it still depends on where the draws land, so use `population_values` when you need exact control. Ignored when the flag is False. |
+| `population_values` | `Optional[list]` | `None` | Explicit per-geo populations, length `n_geos`. Overrides both the uniform and lognormal draws, and consumes no randomness -- use it to mirror a real client footprint. Ignored when None. |
 
 ### `SeasonalityComponent`
 
@@ -435,12 +494,16 @@ Returns:
 
 Usage with Meridian::
 
-    import tensorflow_probability as tfp
+    # `backend.tfd` resolves to whichever TFP substrate Meridian's active
+    # backend uses (TensorFlow or JAX). Importing `tensorflow_probability`
+    # directly yields TF distributions, which Meridian rejects when it is
+    # running on its JAX backend -- the default since 2.0.
+    from meridian import backend
     from meridian.model import prior_distribution, spec
 
     cal = result.ground_truth["experiment_calibration"]
     prior = prior_distribution.PriorDistribution(
-        roi_m=tfp.distributions.LogNormal(
+        roi_m=backend.tfd.LogNormal(
             cal["roi_mu"].astype("float32"),
             cal["roi_sigma"].astype("float32"),
         )
@@ -468,7 +531,7 @@ Args:
     standard_error: Standard error of the estimate (> 0).
 
 Returns:
-    (mu, sigma) for `tfp.distributions.LogNormal(mu, sigma)`.
+    (mu, sigma) for a `LogNormal(mu, sigma)` ROI prior.
 
 
 ---
@@ -575,7 +638,7 @@ Returns:
 
 ## meridian_simulator.baseline
 
-### `simulate_baseline(cfg: 'BaselineConfig', n_times: 'int', n_geos: 'int') -> 'dict'`
+### `simulate_baseline(cfg: 'BaselineConfig', n_times: 'int', n_geos: 'int', rng: 'np.random.Generator') -> 'dict'`
 
 Simulate all baseline components.
 
@@ -583,6 +646,7 @@ Args:
     cfg: BaselineConfig instance.
     n_times: Number of time periods.
     n_geos: Number of geos.
+    rng: Source of randomness (`np.random.default_rng`).
 
 Returns:
     Dict with keys:
@@ -593,22 +657,125 @@ Returns:
       `eps_gt`         – shape (n_geos, n_times)
       `baseline_gt`    – shape (n_geos, n_times)  [sum of all components]
 
+### `draw_population(cfg: 'BaselineConfig', n_geos: 'int', rng: 'np.random.Generator') -> 'np.ndarray'`
+
+Draw per-geo population.
+
+Three modes, in precedence order:
+
+`population_values` set
+    Use them verbatim. Consumes NO randomness, so the rest of the
+    simulation is unaffected by supplying explicit populations... with one
+    caveat worth stating plainly: because the legacy path *does* consume a
+    draw, an explicit-population run is not RNG-comparable to a drawn one.
+
+`heterogeneous_population=True`
+    Lognormal, matched to `population_cv`, with the same MEAN as the
+    legacy uniform range so totals stay comparable and only the spread
+    changes. Real geo populations are heavily right-skewed; a uniform draw
+    is not (measured: legacy Gini 0.29 against 0.52 for the 50 US states).
+
+default (`heterogeneous_population=False`)
+    The historical `rng.uniform(low, high, n_geos)`.
+
+The legacy branch is deliberately a single `rng.uniform` call with exactly
+the arguments it always had: it must consume the same randomness in the
+same order, or every downstream value in the simulation shifts and the
+golden masters break. Do not add draws to that branch, and do not reorder
+it relative to the rest of `run()`.
+
+
+---
+
+## meridian_simulator.funnel
+
+### `solve_mediator(cfg: 'MediatorConfig', paid_channel_names: 'list[str]', transformed_paid: 'np.ndarray', population_g: 'np.ndarray', unit_value_gt: 'np.ndarray', cost_gtm: 'np.ndarray', target_roi: 'list[Optional[float]]', n_times: 'int', rng: 'np.random.Generator') -> 'dict'`
+
+Build the mediator series and the exact ROI decomposition.
+
+Returns a dict with the mediator series, the solved `theta` per channel,
+and per-channel indirect revenue and ROI. The caller is responsible for
+adding `mediator_contribution_gt` into the KPI and for reducing each
+channel's direct ROI target by its indirect share.
+
+The mediator's KPI coefficient is fixed at `1 / index_scale` so that
+`index_scale` changes only the units the series is reported in, never the
+causal structure: the contribution to KPI is `signal`, whatever scale the
+emitted column uses.
+
+### `adstock_for_mediator(transformed_media: 'np.ndarray', alpha: 'float', max_lag: 'int', n_times: 'int') -> 'np.ndarray'`
+
+Adstock (carryover only, no saturation) along the media->mediator path.
+
+Uses Meridian's own `AdstockTransformer` so the carryover kernel matches
+the one Meridian's stage-1 model assumes. `alpha` is shared across
+channels: the brand-building decay is a property of how memory works, not
+of the individual channel, and a per-channel version would add parameters
+without adding a research question anyone is asking yet.
+
+### `direct_roi_targets(cfg: 'Optional[MediatorConfig]', paid_channel_names: 'list[str]', target_roi: 'list[Optional[float]]') -> 'list[Optional[float]]'`
+
+Reduce each channel's ROI target by the share routed via the mediator.
+
+With a mediator present, `target_roi` is the channel's TOTAL ROI, so the
+direct coefficient must be solved against `(1 - indirect_share)` of it.
+Without a mediator the targets pass through unchanged, which is what keeps
+every existing config behaving exactly as before.
+
+
+---
+
+## meridian_simulator.priors
+
+### `sample(dist, rng: 'np.random.Generator', shape: 'Optional[Sequence[int]]' = None, dtype=<class 'numpy.float32'>) -> 'np.ndarray'`
+
+Draw from a Meridian prior distribution using `rng`.
+
+Args:
+    dist: A distribution from Meridian's `PriorDistribution` (possibly
+        batched via `PriorDistribution.broadcast`).
+    rng: The simulator's `np.random.Generator`. All randomness comes from
+        here, which is what makes the result backend-independent.
+    shape: Output shape. Defaults to the distribution's batch shape, or a
+        scalar when it has none.
+    dtype: Output dtype.
+
+Returns:
+    A numpy array of the requested shape and dtype.
+
+### `sample_many(prior, names: 'Sequence[str]', rng: 'np.random.Generator', dtype=<class 'numpy.float32'>) -> 'dict'`
+
+Draw from several named priors in a fixed order.
+
+Order matters: it fixes how much randomness each draw consumes from the
+shared generator, so changing the order changes every subsequent draw.
+Callers should keep the order stable.
+
 
 ---
 
 ## meridian_simulator.media
 
-### `simulate_paid_media(media_cfgs: 'list[MediaChannelConfig]', rf_cfgs: 'list[RFChannelConfig]', p_g: 'tf.Tensor', unit_value: 'tf.Tensor', n_times: 'int', prior, seasonality_t: 'Optional[tf.Tensor]' = None) -> 'dict'`
+### `simulate_paid_media(media_cfgs: 'list[MediaChannelConfig]', rf_cfgs: 'list[RFChannelConfig]', p_g: 'np.ndarray', unit_value: 'np.ndarray', n_times: 'int', prior, rng: 'np.random.Generator', seasonality_t: 'Optional[np.ndarray]' = None, roi_target_override: 'Optional[list]' = None) -> 'dict'`
 
 Simulate all paid media channels end-to-end.
 
 Steps: impressions → R&F derivation → transform → HillAdstock →
        beta back-solve or draw → spend.
 
+Args:
+    roi_target_override: Optional per-channel ROI targets replacing each
+        config's `target_roi`, ordered media channels then R&F channels.
+        Used for full-funnel simulation, where `target_roi` is the
+        channel's TOTAL ROI and the *direct* coefficient must be solved
+        against only the non-mediated share. `None` entries keep the
+        "draw beta from the prior" behaviour. When this argument is None,
+        every config's own `target_roi` is used unchanged.
+
 Returns a rich dict with raw and transformed tensors, coefficients, spend,
 adstock/Hill parameters, and ROI diagnostics.
 
-### `simulate_impressions(channel_cfgs: 'list[MediaChannelConfig] | list[RFChannelConfig]', n_geos: 'int', n_times: 'int', p_g: 'tf.Tensor', seasonality_t: 'Optional[tf.Tensor]' = None) -> 'dict'`
+### `simulate_impressions(channel_cfgs: 'list[MediaChannelConfig] | list[RFChannelConfig]', n_geos: 'int', n_times: 'int', p_g: 'np.ndarray', rng: 'np.random.Generator', seasonality_t: 'Optional[np.ndarray]' = None) -> 'dict'`
 
 Simulate raw impressions for all channels (paid or organic).
 
@@ -623,7 +790,7 @@ Returns dict with:
   `ipc_gtm`       – impressions per capita  (n_geos, n_times, n_ch)
   `impression_gtm`– total impressions       (n_geos, n_times, n_ch)
 
-### `simulate_reach_frequency(ipc_gtm: 'tf.Tensor', impression_gtm: 'tf.Tensor', p_g: 'tf.Tensor') -> 'dict'`
+### `simulate_reach_frequency(ipc_gtm: 'np.ndarray', impression_gtm: 'np.ndarray', p_g: 'np.ndarray', rng: 'np.random.Generator') -> 'dict'`
 
 Derive reach and frequency from impressions via Poisson arrival model.
 
@@ -634,7 +801,7 @@ Returns dict with keys `reach_gtm` and `freq_gtm`.
 
 ## meridian_simulator.organic
 
-### `simulate_organic_media(media_cfgs: 'list[OrganicMediaChannelConfig]', rf_cfgs: 'list[OrganicRFChannelConfig]', p_g: 'tf.Tensor', n_times: 'int', prior) -> 'dict'`
+### `simulate_organic_media(media_cfgs: 'list[OrganicMediaChannelConfig]', rf_cfgs: 'list[OrganicRFChannelConfig]', p_g: 'np.ndarray', n_times: 'int', prior, rng: 'np.random.Generator') -> 'dict'`
 
 Simulate organic impression-based and R&F channels.
 
@@ -658,7 +825,7 @@ Returns dict with:
 
 ## meridian_simulator.context
 
-### `simulate_context_variables(cfgs: 'list[ContextVariableConfig]', n_geos: 'int', n_times: 'int', p_g: 'tf.Tensor', rng: 'np.random.Generator') -> 'dict'`
+### `simulate_context_variables(cfgs: 'list[ContextVariableConfig]', n_geos: 'int', n_times: 'int', p_g: 'np.ndarray', rng: 'np.random.Generator') -> 'dict'`
 
 Simulate context (control) variables.
 

@@ -47,6 +47,36 @@ class MediaChannelConfig:
             seasonal wave (media planners buying INTO high season), creating
             realistic media–seasonality confounding that tests whether an
             analyst's knot/control choices can separate media from demand.
+            geo_intensity_cv: Cross-geo variation in this channel's media
+            intensity (spend and impressions PER CAPITA), as a coefficient of
+            variation. **Default 0.0, which is an exact no-op** -- it consumes
+            no randomness, so existing seeds and golden masters reproduce
+            bit-for-bit.
+
+            Why you may want it non-zero: impressions are built as
+            ``ipc x population`` from an ``ipc`` distribution shared across
+            geos, which makes media volume almost a deterministic function of
+            population. Measured on a default 20-geo run:
+
+                corr(population, spend) = +0.996
+                per-capita spend CV     = 3.7%   (population CV = 43%)
+
+            So every geo is the same market scaled, and the geo dimension
+            behaves closer to replication than to 20 distinct markets. Real
+            DMAs differ substantially -- regional campaigns, test markets,
+            uneven allocation. Geo-level MMM identifies response curves largely
+            from that cross-geo contrast, so with 0.0 the geo dimension carries
+            little independent information about media response.
+
+            A value around 0.3-0.4 gives realistic spread. The multiplier is
+            mean-1 normalised, so total volume (and therefore the spend
+            calibration) is unaffected.
+        geo_intensity_pop_corr: Correlation between this channel's per-capita
+            intensity and log population, in [-1, 1]. Non-zero creates genuine
+            population-media confounding: positive means larger geos are
+            targeted harder per capita (urban skew), which is realistic and is
+            a confounder the simulator otherwise cannot produce. Only has an
+            effect when ``geo_intensity_cv > 0``.
     """
 
     name: str = "channel"
@@ -63,6 +93,8 @@ class MediaChannelConfig:
     impression_mean_time: float = 0.8
     impression_std: float = 0.5
     seasonal_flighting: float = 0.0
+    geo_intensity_cv: float = 0.0
+    geo_intensity_pop_corr: float = 0.0
 
 
 @dataclasses.dataclass
@@ -85,6 +117,36 @@ class RFChannelConfig:
         impression_mean_channel: Channel-level impression mean.
         impression_mean_time: Time-level impression mean.
         impression_std: Geo-time idiosyncratic impression std.
+            geo_intensity_cv: Cross-geo variation in this channel's media
+            intensity (spend and impressions PER CAPITA), as a coefficient of
+            variation. **Default 0.0, which is an exact no-op** -- it consumes
+            no randomness, so existing seeds and golden masters reproduce
+            bit-for-bit.
+
+            Why you may want it non-zero: impressions are built as
+            ``ipc x population`` from an ``ipc`` distribution shared across
+            geos, which makes media volume almost a deterministic function of
+            population. Measured on a default 20-geo run:
+
+                corr(population, spend) = +0.996
+                per-capita spend CV     = 3.7%   (population CV = 43%)
+
+            So every geo is the same market scaled, and the geo dimension
+            behaves closer to replication than to 20 distinct markets. Real
+            DMAs differ substantially -- regional campaigns, test markets,
+            uneven allocation. Geo-level MMM identifies response curves largely
+            from that cross-geo contrast, so with 0.0 the geo dimension carries
+            little independent information about media response.
+
+            A value around 0.3-0.4 gives realistic spread. The multiplier is
+            mean-1 normalised, so total volume (and therefore the spend
+            calibration) is unaffected.
+        geo_intensity_pop_corr: Correlation between this channel's per-capita
+            intensity and log population, in [-1, 1]. Non-zero creates genuine
+            population-media confounding: positive means larger geos are
+            targeted harder per capita (urban skew), which is realistic and is
+            a confounder the simulator otherwise cannot produce. Only has an
+            effect when ``geo_intensity_cv > 0``.
     """
 
     name: str = "rf_channel"
@@ -101,6 +163,8 @@ class RFChannelConfig:
     impression_mean_time: float = 0.8
     impression_std: float = 0.5
     seasonal_flighting: float = 0.0
+    geo_intensity_cv: float = 0.0
+    geo_intensity_pop_corr: float = 0.0
 
 
 @dataclasses.dataclass
@@ -132,6 +196,8 @@ class OrganicMediaChannelConfig:
     impression_mean_channel: float = 0.8
     impression_mean_time: float = 0.6
     impression_std: float = 0.4
+    geo_intensity_cv: float = 0.0
+    geo_intensity_pop_corr: float = 0.0
 
 
 @dataclasses.dataclass
@@ -148,6 +214,8 @@ class OrganicRFChannelConfig:
     impression_mean_channel: float = 0.8
     impression_mean_time: float = 0.6
     impression_std: float = 0.4
+    geo_intensity_cv: float = 0.0
+    geo_intensity_pop_corr: float = 0.0
 
 
 @dataclasses.dataclass
@@ -399,8 +467,47 @@ class BaselineConfig:
         noise_std: Std of the iid residual error term epsilon_gt.
         unit_value_low: Lower bound for revenue-per-KPI unit.
         unit_value_high: Upper bound for revenue-per-KPI unit.
-        population_low: Lower bound for geo population (drawn Uniform).
-        population_high: Upper bound for geo population (drawn Uniform).
+        population_low: Lower bound for geo population (drawn Uniform when
+            ``heterogeneous_population`` is False).
+        population_high: Upper bound for geo population (drawn Uniform when
+            ``heterogeneous_population`` is False).
+        heterogeneous_population: Opt in to a realistically skewed population
+            distribution. **Default False, which preserves the historical
+            Uniform draw exactly** -- same values, same RNG consumption, so
+            existing seeds and golden masters reproduce bit-for-bit.
+
+            Real geo populations are heavily right-skewed; a Uniform draw is
+            not. Measured (averaged over 12 seeds, 50 geos,
+            ``population_cv=1.1``):
+
+            | distribution | max/min | CV | Gini |
+            |---|---|---|---|
+            | ``Uniform(1e5, 1e6)`` (legacy) | 9.6 | 0.47 | 0.27 |
+            | **this option** | **67.3** | **1.00** | **0.46** |
+            | real, 50 US states | 67.2 | 1.14 | 0.52 |
+
+            The max/min ratio matches real data closely; CV and Gini land
+            slightly low, because pinning the log-scale shape reaches the
+            target arithmetic CV only asymptotically. Raise ``population_cv``
+            to roughly 1.3 if you want CV and Gini to match instead of the
+            ratio.
+
+            Population is drawn with the same MEAN as the legacy uniform
+            range, ``(low + high) / 2``, so totals stay comparable and only
+            the spread changes. The gap is smaller at small geo counts: for the
+            20 largest US states the real CV is 0.68, so this matters most for
+            runs with many geos.
+        population_cv: Target coefficient of variation of the population
+            distribution when ``heterogeneous_population`` is True. The default
+            1.1 reproduces the 50-state max/min ratio; see the table above for
+            what it delivers on each statistic. The realised CV is close to
+            but not exactly this value -- for a heavy-tailed variable it still
+            depends on where the draws land, so use ``population_values`` when
+            you need exact control. Ignored when the flag is False.
+        population_values: Explicit per-geo populations, length ``n_geos``.
+            Overrides both the uniform and lognormal draws, and consumes no
+            randomness -- use it to mirror a real client footprint. Ignored
+            when None.
     """
 
     tau_mean: float = 15.0
@@ -416,11 +523,181 @@ class BaselineConfig:
     unit_value_high: float = 0.0355
     population_low: float = 1e5
     population_high: float = 1e6
+    heterogeneous_population: bool = False
+    population_cv: float = 1.1
+    population_values: Optional[list] = None
 
 
 # ---------------------------------------------------------------------------
 # Top-level simulation config
 # ---------------------------------------------------------------------------
+
+
+
+
+    def __post_init__(self):
+        if self.population_cv <= 0:
+            raise ValueError(
+                f"BaselineConfig: population_cv must be > 0, got "
+                f"{self.population_cv}."
+            )
+        if self.population_values is not None:
+            vals = list(self.population_values)
+            if not vals:
+                raise ValueError(
+                    "BaselineConfig: population_values is empty; pass None to "
+                    "draw populations instead."
+                )
+            if any(float(v) <= 0 for v in vals):
+                raise ValueError(
+                    "BaselineConfig: every entry in population_values must be "
+                    "positive."
+                )
+        if self.population_low <= 0 or self.population_high <= 0:
+            raise ValueError(
+                "BaselineConfig: population bounds must be positive."
+            )
+        if self.population_high < self.population_low:
+            raise ValueError(
+                f"BaselineConfig: population_high ({self.population_high}) is "
+                f"below population_low ({self.population_low})."
+            )
+
+@dataclasses.dataclass
+class MediatorConfig:
+    """Configuration for a brand-equity mediator (full-funnel modeling).
+
+    A mediator is an intermediate outcome that media moves and that in turn
+    moves the KPI -- brand equity measured by branded search volume being the
+    canonical case. It is the structure behind Meridian's full-funnel feature,
+    where total media effect decomposes into:
+
+        total = indirect  (media -> mediator -> KPI)
+              + remaining (media -> KPI directly)
+
+    Contrast with :class:`EndogenousVariableConfig`, which builds a
+    structurally similar series but with **zero** causal effect on the KPI --
+    that one is a trap, where conditioning on it destroys ROI estimates. A
+    mediator is the opposite: a real causal pathway that a correctly specified
+    full-funnel model should recover and a single-stage model will understate.
+    Both can coexist in one dataset, which is a sharp test of whether a
+    modeller can tell them apart -- they look nearly identical in the data.
+
+    How the series is built
+    -----------------------
+    The mediator is **linear** in each driver's adstocked media, which is what
+    makes the ground-truth decomposition exact rather than approximate::
+
+        A_j      = adstock(transformed_media_j; alpha)     [carryover only]
+        mediator = base + index_scale * (sum_j theta_j * A_j) + noise
+
+    ``theta_j`` is not set by hand: it is solved so that channel ``j``
+    contributes exactly ``indirect_share[j]`` of its own total ROI through the
+    mediator. The channel's direct coefficient is then back-solved against the
+    remaining ``1 - indirect_share[j]``, so ``target_roi`` keeps meaning the
+    channel's TOTAL ROI. This is the semantics a research design wants: "YouTube
+    truly returns 2.1x in total, of which 40% is brand-mediated."
+
+    Attributes:
+        name: Output column label. Defaults to a branded-search style name.
+            Emitted as a control column, since that is how a modeller receives
+            it; Meridian's own recipe then enters it as ``organic_media`` with
+            ``saturation_spec={name: "none"}`` in stage 2.
+        indirect_share: Mapping of paid channel name -> fraction of that
+            channel's total effect that flows through the mediator, each in
+            [0, 1). A channel absent from the mapping has no indirect path.
+            Exactly 1.0 is rejected: it would leave no direct effect to
+            back-solve and makes the channel's direct coefficient undefined.
+        alpha: Adstock (carryover) rate for the media -> mediator path, in
+            [0, 1). Brand effects usually decay more slowly than response
+            effects, so this is typically higher than a channel's own alpha.
+        max_lag: Adstock window for the media -> mediator path.
+        base: Additive level of the emitted series (an index-like level).
+        index_scale: Multiplier on the media-driven part of the series. Changes
+            the units the mediator is reported in without altering the causal
+            decomposition, because the KPI coefficient absorbs it exactly.
+        target_cv: Optional target coefficient of variation for the emitted
+            series, measured on the POST-WARM-UP window (see the note on
+            adstock warm-up below). When set, ``index_scale`` is SOLVED so the series has this
+            much relative variation, and the configured ``index_scale`` is
+            ignored. Use this rather than tuning ``index_scale`` by hand: the
+            media-driven signal is small in KPI-per-capita units, so a raw
+            ``index_scale`` of 1.0 yields an implausibly flat index (e.g. 100.1
+            to 100.9). A real branded-search index moves on the order of
+            0.10-0.25. Because the KPI coefficient absorbs the scale exactly,
+            this changes only how the series is reported, never the ROI
+            decomposition.
+        noise_pct: Multiplicative observation noise on the mediator,
+            ``mediator *= (1 + N(0, noise_pct))``. Noise enters the *measured*
+            series only; the recorded ground-truth decomposition is computed
+            from the noiseless signal, which is what a model is trying to
+            recover.
+        include_in_output: Emit the mediator column in the participant-facing
+            table. Set False to withhold it, which makes the mediated effect
+            unobservable and is a useful control condition.
+
+    Adstock warm-up
+    ---------------
+    The media -> mediator path carries over, so the series ramps up over its
+    first ``max_lag`` periods before settling: a 13-lag, alpha=0.85 mediator
+    climbs from roughly 19% to 100% of its steady level across weeks 0-12.
+    This is a genuine property of adstock, not an artifact to be hidden, and
+    Meridian's own models show it. Two consequences worth knowing:
+
+      * ``target_cv`` and ``base`` are both resolved on the post-warm-up
+        window, so they describe the part of the series a model will actually
+        learn from.
+      * The first ``max_lag`` periods are still a ramp. Treat them as burn-in
+        when analysing, or configure a longer simulation so they are a small
+        share of it.
+    """
+
+    name: str = "branded_search_index"
+    indirect_share: dict[str, float] = dataclasses.field(default_factory=dict)
+    alpha: float = 0.8
+    max_lag: int = 13
+    base: float = 100.0
+    index_scale: float = 1.0
+    target_cv: Optional[float] = 0.15
+    noise_pct: float = 0.0
+    include_in_output: bool = True
+
+    def __post_init__(self):
+        if not 0.0 <= self.alpha < 1.0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': alpha must be in [0, 1), "
+                f"got {self.alpha}."
+            )
+        if self.max_lag < 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': max_lag must be >= 0."
+            )
+        if self.noise_pct < 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': noise_pct must be >= 0."
+            )
+        if self.index_scale <= 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': index_scale must be > 0."
+            )
+        if self.target_cv is not None and self.target_cv <= 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': target_cv must be > 0 or None, "
+                f"got {self.target_cv}."
+            )
+        if self.target_cv is not None and self.base <= 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': target_cv needs a positive "
+                f"base to scale against, got base={self.base}."
+            )
+        for ch, share in self.indirect_share.items():
+            if not 0.0 <= share < 1.0:
+                raise ValueError(
+                    f"MediatorConfig '{self.name}': indirect_share['{ch}'] "
+                    f"must be in [0, 1), got {share}. A share of exactly 1.0 "
+                    f"would leave no direct effect for the channel's "
+                    f"coefficient to be solved against."
+                )
 
 
 @dataclasses.dataclass
@@ -449,6 +726,10 @@ class SimulationConfig:
             simulates a lift study measuring a paid channel's true window
             ROI, reported with configurable noise/bias and converted to
             Meridian-ready calibration priors in the ground truth.
+        mediator: Optional brand-equity mediator for full-funnel modeling.
+            When set, each paid channel's ``target_roi`` is its TOTAL ROI and
+            is split into indirect (via the mediator) and remaining (direct)
+            parts per ``MediatorConfig.indirect_share``.
         kpi_noise_pct: Coefficient of variation of multiplicative observation
             noise applied to the FINAL KPI: ``kpi *= (1 + N(0, kpi_noise_pct))``.
             0.0 disables it.  This is the main knob for how noisy sales data
@@ -492,6 +773,7 @@ class SimulationConfig:
     experiments: list[ExperimentConfig] = dataclasses.field(
         default_factory=list
     )
+    mediator: Optional[MediatorConfig] = None
     kpi_noise_pct: float = 0.0
     baseline: BaselineConfig = dataclasses.field(
         default_factory=BaselineConfig
@@ -514,11 +796,52 @@ class SimulationConfig:
                     f"configured context variable name ({sorted(valid_ctx)})."
                 )
 
-        valid_drivers = (
+        paid_names = (
             {c.name for c in self.media_channels}
             | {c.name for c in self.rf_channels}
-            | {"kpi"}
         )
+
+        if self.mediator is not None:
+            med = self.mediator
+            unknown = sorted(set(med.indirect_share) - paid_names)
+            if unknown:
+                raise ValueError(
+                    f"MediatorConfig '{med.name}' has indirect_share keys "
+                    f"{unknown}, which are not configured paid channels "
+                    f"({sorted(paid_names)})."
+                )
+            # A mediated channel must have a target ROI: the indirect/remaining
+            # split is defined as a fraction OF that total, so without it there
+            # is nothing to split.
+            by_name = {c.name: c for c in
+                       list(self.media_channels) + list(self.rf_channels)}
+            missing = sorted(
+                ch for ch, sh in med.indirect_share.items()
+                if sh > 0 and by_name[ch].target_roi is None
+            )
+            if missing:
+                raise ValueError(
+                    f"MediatorConfig '{med.name}': channels {missing} have a "
+                    f"non-zero indirect_share but no target_roi. The split is "
+                    f"a fraction of the channel's total ROI, so target_roi "
+                    f"must be set for every mediated channel."
+                )
+            # Name collisions would silently overwrite a column downstream.
+            taken = (
+                {c.name for c in self.context_variables}
+                | {c.name for c in self.collinear_variables}
+                | {c.name for c in self.endogenous_variables}
+                | paid_names
+                | {c.name for c in self.organic_media_channels}
+                | {c.name for c in self.non_media_channels}
+            )
+            if med.name in taken:
+                raise ValueError(
+                    f"MediatorConfig name '{med.name}' collides with another "
+                    f"configured variable or channel name."
+                )
+
+        valid_drivers = paid_names | {"kpi"}
         for ev in self.endogenous_variables:
             if ev.driver not in valid_drivers:
                 raise ValueError(

@@ -1,7 +1,7 @@
 {
   "name": "meridian-simulator",
   "displayName": "Meridian MMM Dataset Simulator",
-  "version": "2.2.2",
+  "version": "3.0.0",
   "description": "Generates synthetic Marketing Mix Model (MMM) datasets with known ground-truth ROI and runnable Google Meridian Colab notebooks.",
   "repository": "https://github.com/ArturoEsquerra/meridian_simulator",
   "skills": "./skills/",

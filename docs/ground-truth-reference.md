@@ -70,3 +70,51 @@ Both lists exist so graders can verify trap handling **without hand-maintaining 
 - `roi_m` / `roi_rf` are on the raw revenue scale — directly comparable to Meridian's `Analyzer.roi()` posteriors.
 - `beta_*` / `gamma_*` keys are stored on **Meridian's internally transformed scale** (divided by `kpi_std`, log-shifted for medias), matching what Meridian's posteriors estimate. Compare like with like.
 - `alpha_*`, `ec_*`, `slope_*` are scale-free and directly comparable to posteriors.
+
+## Full funnel (present only when `mediator` is configured)
+
+See [Full-funnel modelling](full-funnel.md) for the construction.
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `roi_total` | `(M+RF,)` | **True total ROI** per paid channel |
+| `roi_remaining` | `(M+RF,)` | Direct (non-mediated) ROI |
+| `roi_indirect` | `(M+RF,)` | ROI routed through the mediator |
+| `indirect_revenue` | `(M+RF,)` | Indirect incremental revenue (KPI units) |
+| `indirect_share_realized` | `(M+RF,)` | `roi_indirect / roi_total` |
+| `mediator` | dict | Mediator metadata and series — see below |
+
+`roi_total == roi_remaining + roi_indirect` holds **exactly** (`atol=0`), by
+construction: the mediator is linear in adstocked media, so each channel's
+contribution separates in closed form.
+
+Note that `roi_m` / `roi_rf` are the **remaining** (direct) ROIs in a mediated
+run — they come from the back-solved direct coefficients. Use `roi_total` when
+you want the quantity a single-stage model estimates.
+
+Ordering is **media channels then R&F channels**, matching Meridian's own
+channel order rather than config order. Align by name using
+`ground_truth["mediator"]["channel_names"]`, never by position.
+
+### `ground_truth["mediator"]`
+
+| Key | Meaning |
+|---|---|
+| `name` | Emitted column name |
+| `alpha`, `max_lag` | Adstock on the media → mediator path |
+| `base`, `target_cv` | Requested reporting level and variation |
+| `index_scale` | **Solved** scale; `index_scale_requested` is what was configured |
+| `noise_pct`, `observed` | Measurement noise; whether the column was emitted |
+| `coefficient` | Mediator coefficient in the per-capita KPI equation (`1 / index_scale`) |
+| `coefficient_scaled` | Same, on Meridian's transformed KPI scale |
+| `theta` | `(M+RF,)` solved per-channel weights into the mediator |
+| `channel_names` | Authoritative channel order for every array above |
+| `indirect_share_requested` | `(M+RF,)` configured shares |
+| `level_offset` | Constant added to keep the series positive (normally `0.0`) |
+| `warmup_periods` | Periods treated as adstock warm-up |
+| `series_gt` | `(G, T)` **emitted** series, including noise |
+| `contribution_gt` | `(G, T)` **noiseless** causal contribution to per-capita KPI |
+
+Ground truth is computed from `contribution_gt`, so mediator *measurement*
+noise never pollutes the recorded decomposition — a model must contend with the
+noise without the truth being contaminated by it.

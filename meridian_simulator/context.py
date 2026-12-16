@@ -12,11 +12,9 @@ treated analogously but fed into Meridian's ``non_media_channel`` slots.
 from __future__ import annotations
 
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 from meridian_simulator.config import ContextVariableConfig, NonMediaChannelConfig
-from meridian_simulator.utils import as_float
+from meridian_simulator.utils import FLOAT_DTYPE, as_float
 
 
 # ---------------------------------------------------------------------------
@@ -46,14 +44,14 @@ def _simulate_ar1_series(
     # Stationary variance of AR(1): Var(x_t) = std² / (1 - rho²)
     innov_std = std * np.sqrt(max(1.0 - rho ** 2, 1e-6))
 
-    series = np.zeros((n_geos, n_times), dtype=np.float32)
-    series[:, 0] = rng.normal(mean, std, size=n_geos).astype(np.float32)
+    series = np.zeros((n_geos, n_times), dtype=FLOAT_DTYPE)
+    series[:, 0] = rng.normal(mean, std, size=n_geos).astype(FLOAT_DTYPE)
 
     for t in range(1, n_times):
         series[:, t] = (
             rho * series[:, t - 1]
             + (1.0 - rho) * mean
-            + rng.normal(0.0, innov_std, size=n_geos).astype(np.float32)
+            + rng.normal(0.0, innov_std, size=n_geos).astype(FLOAT_DTYPE)
             + trend * t / n_times
         )
 
@@ -69,7 +67,7 @@ def simulate_context_variables(
     cfgs: list[ContextVariableConfig],
     n_geos: int,
     n_times: int,
-    p_g: tf.Tensor,
+    p_g: np.ndarray,
     rng: np.random.Generator,
 ) -> dict:
     """Simulate context (control) variables.
@@ -84,13 +82,13 @@ def simulate_context_variables(
     n_c = len(cfgs)
 
     if n_c == 0:
-        zeros = tf.zeros((n_geos, n_times, 0), dtype=tf.float32)
+        zeros = np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE)
         return {
             "context_gtc": zeros,
             "transformed_context_gtc": zeros,
-            "gamma_c": tf.zeros((0,)),
-            "xi_c": tf.zeros((0,)),
-            "gamma_gc": tf.zeros((n_geos, 0)),
+            "gamma_c": np.zeros((0,), dtype=FLOAT_DTYPE),
+            "xi_c": np.zeros((0,), dtype=FLOAT_DTYPE),
+            "gamma_gc": np.zeros((n_geos, 0), dtype=FLOAT_DTYPE),
         }
 
     # --- Raw series ---------------------------------------------------------
@@ -102,9 +100,7 @@ def simulate_context_variables(
                 c.ar1_coef, c.trend, rng,
             )
         )
-    context_gtc = tf.constant(
-        np.stack(raw_parts, axis=-1), dtype=tf.float32
-    )  # (n_geos, n_times, n_c)
+    context_gtc = as_float(np.stack(raw_parts, axis=-1))  # (n_geos, n_times, n_c)
 
     # --- Standardise (Meridian's CenteringAndScalingTransformer) ------------
     from meridian.model import transformers as meridian_tr  # type: ignore
@@ -120,22 +116,19 @@ def simulate_context_variables(
     gamma_gc_parts = []
 
     for c in cfgs:
-        gamma_ci = float(
-            tfp.distributions.Normal(c.gamma_c_mean, c.gamma_c_std).sample().numpy()
-        )
-        xi_ci = float(
-            tfp.distributions.HalfNormal(c.xi_c_std).sample().numpy()
-        )
-        dev = tfp.distributions.Normal(0.0, 1.0).sample(n_geos)
+        gamma_ci = float(rng.normal(c.gamma_c_mean, c.gamma_c_std))
+        # HalfNormal(scale) is |Normal(0, scale)|.
+        xi_ci = float(abs(rng.normal(0.0, c.xi_c_std)))
+        dev = as_float(rng.normal(0.0, 1.0, size=n_geos))
         gamma_gci = gamma_ci + xi_ci * dev   # (n_geos,)
 
         gamma_c_vals.append(gamma_ci)
         xi_c_vals.append(xi_ci)
         gamma_gc_parts.append(gamma_gci)
 
-    gamma_c = tf.constant(gamma_c_vals, dtype=tf.float32)
-    xi_c = tf.constant(xi_c_vals, dtype=tf.float32)
-    gamma_gc = tf.stack(gamma_gc_parts, axis=-1)  # (n_geos, n_c)
+    gamma_c = as_float(gamma_c_vals)
+    xi_c = as_float(xi_c_vals)
+    gamma_gc = as_float(np.stack(gamma_gc_parts, axis=-1))  # (n_geos, n_c)
 
     return {
         "context_gtc": context_gtc,
@@ -172,52 +165,49 @@ def simulate_non_media_channels(
     n_n = len(cfgs)
 
     if n_n == 0:
-        zeros = tf.zeros((n_geos, n_times, 0), dtype=tf.float32)
+        zeros = np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE)
         return {
             "non_media_gtc": zeros,
             "transformed_non_media_gtc": zeros,
-            "gamma_n": tf.zeros((0,)),
-            "xi_n": tf.zeros((0,)),
-            "gamma_gn": tf.zeros((n_geos, 0)),
+            "gamma_n": np.zeros((0,), dtype=FLOAT_DTYPE),
+            "xi_n": np.zeros((0,), dtype=FLOAT_DTYPE),
+            "gamma_gn": np.zeros((n_geos, 0), dtype=FLOAT_DTYPE),
         }
 
     raw_parts = []
     for c in cfgs:
         raw = rng.normal(
             c.series_mean, c.series_std, size=(n_geos, n_times)
-        ).astype(np.float32)
+        ).astype(FLOAT_DTYPE)
         raw_parts.append(raw)
 
-    non_media_gtc = tf.constant(
-        np.stack(raw_parts, axis=-1), dtype=tf.float32
-    )
+    non_media_gtc = as_float(np.stack(raw_parts, axis=-1))
 
     # Standardise channel-by-channel (zero mean, unit std across geos × times)
-    mean_n = tf.reduce_mean(non_media_gtc, axis=(0, 1), keepdims=True)
-    std_n = tf.math.reduce_std(non_media_gtc, axis=(0, 1), keepdims=True)
-    transformed_non_media_gtc = (non_media_gtc - mean_n) / tf.maximum(std_n, 1e-9)
+    mean_n = np.mean(non_media_gtc, axis=(0, 1), keepdims=True)
+    std_n = np.std(non_media_gtc, axis=(0, 1), keepdims=True)
+    transformed_non_media_gtc = as_float(
+        (non_media_gtc - mean_n) / np.maximum(std_n, 1e-9)
+    )
 
     gamma_n_vals = []
     xi_n_vals = []
     gamma_gn_parts = []
 
     for c in cfgs:
-        gamma_ni = float(
-            tfp.distributions.Normal(c.gamma_n_mean, c.gamma_n_std).sample().numpy()
-        )
-        xi_ni = float(
-            tfp.distributions.HalfNormal(c.xi_n_std).sample().numpy()
-        )
-        dev = tfp.distributions.Normal(0.0, 1.0).sample(n_geos)
+        gamma_ni = float(rng.normal(c.gamma_n_mean, c.gamma_n_std))
+        # HalfNormal(scale) is |Normal(0, scale)|.
+        xi_ni = float(abs(rng.normal(0.0, c.xi_n_std)))
+        dev = as_float(rng.normal(0.0, 1.0, size=n_geos))
         gamma_gni = gamma_ni + xi_ni * dev
 
         gamma_n_vals.append(gamma_ni)
         xi_n_vals.append(xi_ni)
         gamma_gn_parts.append(gamma_gni)
 
-    gamma_n = tf.constant(gamma_n_vals, dtype=tf.float32)
-    xi_n = tf.constant(xi_n_vals, dtype=tf.float32)
-    gamma_gn = tf.stack(gamma_gn_parts, axis=-1)  # (n_geos, n_n)
+    gamma_n = as_float(gamma_n_vals)
+    xi_n = as_float(xi_n_vals)
+    gamma_gn = as_float(np.stack(gamma_gn_parts, axis=-1))  # (n_geos, n_n)
 
     return {
         "non_media_gtc": non_media_gtc,

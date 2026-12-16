@@ -1,5 +1,108 @@
 # Changelog
 
+## 3.0.0 — 2026-12-07
+
+Backend-agnostic engine, full-funnel simulation, and opt-in geo realism.
+
+### Changed — BREAKING
+
+- **Ported from TensorFlow to NumPy.** The package no longer imports
+  TensorFlow or TensorFlow Probability, and declares neither as a dependency.
+  Every array it builds is numpy — the only array type both of Meridian's
+  backends accept.
+
+- **Existing seeds now produce different datasets.** Unavoidable, and worth
+  stating plainly: TensorFlow uses Philox, NumPy uses PCG64, JAX uses Threefry.
+  No RNG substitution preserves values. The pre-port engine's output is
+  preserved in `tests/golden/legacy-tf-engine.json`, so figures published from
+  it remain reproducible and auditable.
+
+  Note that bit-identical output was never achievable across Meridian versions
+  anyway: 1.7.0 → 2.2.2 on the *same* TensorFlow backend already shifts one KPI
+  cell in 72 by a relative 9e-8, from an op-order change inside Meridian. The
+  2.2.2 CHANGELOG's claim of "bit-identical to 1.x" was wrong.
+
+- **Dependency unpinned to `google-meridian>=1.6,<3`** (was `>=1.6,<2`). The
+  upper bound now exists because Meridian majors move its API, not because of
+  the backend.
+
+- **`check_meridian_compat()` no longer refuses any backend.** The
+  `RuntimeError` on 2.x + JAX is gone — that combination works. It now warns
+  only on an untested Meridian *major*.
+
+- **Arrays in `SimulationResult` are `np.ndarray`, not `tf.Tensor`.** Only
+  matters if you were calling `.numpy()` on them yourself.
+
+### Added
+
+- **Full-funnel modelling** via `MediatorConfig` — a brand-equity mediator with
+  an **exactly known** indirect/remaining ROI split. `target_roi` becomes the
+  channel's *total* ROI; `indirect_share` splits it per channel. New ground
+  truth: `roi_total`, `roi_remaining`, `roi_indirect`, `indirect_revenue`,
+  `indirect_share_realized`, and a `mediator` metadata dict.
+  `roi_total == roi_remaining + roi_indirect` holds with `atol=0`.
+  See [docs/full-funnel.md](docs/full-funnel.md).
+
+- **`Full_Funnel_Validation.ipynb`** — end-to-end Colab notebook: simulate,
+  fit both stages, run `AnalyzerFullFunnel` (embedded verbatim from Google's
+  demo, since it is not part of the library), compare to ground truth, and
+  contrast against single-stage models.
+
+- **`meridian_simulator.priors`** — backend-independent prior sampling by
+  inverse transform through Meridian's own `quantile`. Needed because
+  `dist.sample()` demands a `jax.random.PRNGKey` under JAX; this keeps exact
+  prior semantics while making output depend only on `seed`.
+
+- **Opt-in geo realism**, both defaulting to historical behaviour:
+  - `BaselineConfig.heterogeneous_population` — right-skewed populations.
+    Measured at 50 geos: max/min 67.3 vs 9.6 for the legacy uniform draw
+    (real 50 US states: 67.2).
+  - `BaselineConfig.population_values` — explicit per-geo populations,
+    consuming no randomness.
+  - `geo_intensity_cv` / `geo_intensity_pop_corr` on every channel config —
+    cross-geo variation in per-capita media intensity. Drops
+    corr(population, spend) from +0.998 to +0.840 and raises per-capita spend
+    CV from 0.023 to 0.294, so the geo dimension carries real information.
+
+    See [docs/population.md](docs/population.md).
+
+- **Golden-master test suite.** `tests/golden_scenarios.py`,
+  `tests/bless_golden.py`, `tests/test_golden.py` pin output values for seven
+  scenarios. Previously the only reproducibility test ran the same code twice
+  in one process, which cannot catch a silent change in output values.
+  Comparison is exact within the recorded environment and tolerance-based
+  across environments.
+
+- `baseline.draw_population`, `funnel.solve_mediator`,
+  `funnel.adstock_for_mediator`, `funnel.direct_roi_targets`,
+  `media.simulate_paid_media(roi_target_override=...)`.
+
+### Fixed
+
+- `simulate_baseline`, `simulate_paid_media` and `simulate_organic_media` now
+  take an explicit `rng` instead of relying on TensorFlow's global seed.
+- `to_numpy` and `as_float` handle JAX arrays, which do not expose `.numpy()`.
+- Unguarded `.numpy()` calls on Meridian transformer attributes
+  (`simulator.py`) broke under the JAX backend.
+- Docstring guidance for building ROI calibration priors now uses
+  `meridian.backend.tfd`, which resolves to whichever TFP substrate Meridian's
+  active backend uses. Importing `tensorflow_probability` directly yields TF
+  distributions, which Meridian rejects on its JAX backend.
+
+### Documentation
+
+- New: [docs/full-funnel.md](docs/full-funnel.md),
+  [docs/population.md](docs/population.md).
+- Rewritten: [docs/meridian-2-compatibility.md](docs/meridian-2-compatibility.md)
+  — the previous version's compatibility matrix and "bit-identical" claim were
+  both wrong after the port.
+- `docs/api-reference.md` regenerated (712 → 879 lines); the generator now
+  covers `funnel`, `priors`, `MediatorConfig` and `draw_population`.
+- `skills/.../references/pitfalls.md` gained three measured sections:
+  `population_scaled_controls` breaking index controls, knot count vs accuracy
+  (and R-hat's silence about it), and full funnel not being the fragile part.
+
+
 ## 2.2.2 — 2026-09-09
 
 ### Added

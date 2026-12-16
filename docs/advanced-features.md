@@ -181,3 +181,17 @@ model_spec = spec.ModelSpec(
 ```
 
 Uncalibrated channels keep Meridian's default `LogNormal(0.2, 0.9)`. The `bias_pct` knob turns calibration itself into a judgment test: an analyst who calibrates hard on a biased study pulls the posterior toward the wrong ROI — and the ground truth records exactly how wrong.
+
+## See also
+
+Two features large enough to have their own guides:
+
+- **[Full-funnel modelling](full-funnel.md)** — `MediatorConfig` builds a
+  brand-equity mediator with an exactly known indirect/remaining ROI split.
+  Pairs with `EndogenousVariableConfig`: the two series look nearly identical
+  in the data, but one is a real causal pathway and the other is a trap that
+  destroys ROI estimates when conditioned on. Telling them apart is the test.
+- **[Population and geo heterogeneity](population.md)** — skewed populations
+  and cross-geo media intensity. Both opt-in with inert defaults. Relevant to
+  traps because `geo_intensity_pop_corr` creates genuine population-media
+  confounding that the simulator otherwise cannot produce.

@@ -33,9 +33,17 @@ def remove_suffix(name: str, suffix: str) -> str:
 
 
 def to_numpy(x) -> np.ndarray:
-    """Convert a TensorFlow tensor or numpy array to numpy."""
-    if hasattr(x, "numpy"):
-        return x.numpy()
+    """Convert a TF tensor, JAX array, or array-like to numpy.
+
+    TF EagerTensors expose ``.numpy()``; JAX arrays do not, but do support
+    ``np.asarray``. Trying the former and falling back keeps this working on
+    either Meridian backend.
+    """
+    if hasattr(x, "numpy") and not isinstance(x, np.ndarray):
+        try:
+            return np.asarray(x.numpy())
+        except Exception:  # noqa: BLE001 - fall through to np.asarray
+            pass
     return np.asarray(x)
 
 
@@ -64,13 +72,24 @@ def to_numpy(x) -> np.ndarray:
 
 FLOAT_DTYPE = "float32"
 
+# Meridian major versions this package is tested against end to end (unit
+# tests plus golden-master fixtures). Both of Meridian's backends are covered
+# for 2.x; see `check_meridian_compat`.
+_TESTED_MERIDIAN_MAJORS = frozenset({1, 2})
+
 
 def as_float(x, dtype=None):
-    """Coerce any array-like to a TensorFlow tensor of the working dtype.
+    """Coerce any array-like to a numpy array of the working dtype.
 
     Handles numpy arrays (any precision), TF tensors, JAX arrays, and Python
     scalars/sequences. This is the single conversion point for values that
     originate inside Meridian.
+
+    numpy is the simulator's working array type because it is the only one both
+    of Meridian's backends accept: a TF tensor is rejected by Meridian's JAX
+    ops, a JAX array is rejected by its TF ops, and a numpy array is accepted
+    by both. Normalising here keeps the simulator independent of whichever
+    backend Meridian selects.
 
     Args:
         x: Array-like value (numpy, TF, JAX, list, scalar).
@@ -78,29 +97,36 @@ def as_float(x, dtype=None):
             (float32).
 
     Returns:
-        A ``tf.Tensor`` of the requested dtype.
+        A ``np.ndarray`` of the requested dtype.
     """
-    import tensorflow as tf  # local import: keeps TF out of config import path
-
-    target = tf.as_dtype(dtype or FLOAT_DTYPE)
-    if isinstance(x, tf.Tensor):
-        return x if x.dtype == target else tf.cast(x, target)
-    # np.asarray also converts JAX arrays and other __array__ providers.
-    return tf.convert_to_tensor(np.asarray(x), dtype=target)
+    target = np.dtype(dtype or FLOAT_DTYPE)
+    # `.numpy()` covers TF EagerTensors; np.asarray covers JAX arrays and
+    # anything else exposing __array__.
+    if hasattr(x, "numpy") and not isinstance(x, np.ndarray):
+        try:
+            x = x.numpy()
+        except Exception:  # noqa: BLE001 - fall through to np.asarray
+            pass
+    arr = np.asarray(x)
+    return arr if arr.dtype == target else arr.astype(target)
 
 
 def check_meridian_compat(warn: bool = True) -> dict:
     """Inspect the installed Meridian and report compatibility.
 
-    The simulator is a TensorFlow package: it builds tensors with ``tf`` and
-    combines them with values produced inside Meridian. Meridian 2.0 introduced
-    a backend abstraction that defaults to **JAX**, whose float width is
-    ``float64`` when ``jax_enable_x64`` is set. ``as_float`` insulates the
-    simulator from that, but the pairing is not yet validated end to end, so
-    this reports what is installed and how to pin it down.
+    The simulator is backend-agnostic: it builds every array with numpy, which
+    is the only array type both of Meridian's backends accept, and it takes all
+    of its randomness from its own ``np.random.Generator`` rather than from
+    TensorFlow Probability or JAX. Verified working combinations:
 
-    Set ``MERIDIAN_BACKEND=tensorflow`` *before* importing Meridian to force the
-    TensorFlow backend, which fixes Meridian's float width at float32.
+      * Meridian 1.x on its TensorFlow backend
+      * Meridian 2.x on its TensorFlow backend
+      * Meridian 2.x on its JAX backend (the 2.x default)
+
+    This function therefore only reports what is installed; it no longer
+    refuses any combination. It still warns on a Meridian major version newer
+    than the ones the package has been tested against, since API drift -- not
+    the backend -- is now the live risk.
 
     Args:
         warn: Emit a ``UserWarning`` when a not-yet-validated combination is
@@ -146,40 +172,22 @@ def check_meridian_compat(warn: bool = True) -> dict:
         backend_val = "tensorflow"  # 1.x predates the JAX default
     info["backend"] = (backend_val or "unknown").lower()
 
-    # Verified combinations (see CHANGELOG 2.2.1):
-    #   1.x  + TensorFlow           -> works
-    #   2.x  + TensorFlow backend   -> works, bit-identical output
-    #   2.x  + JAX backend          -> BROKEN: Meridian's JAX ops reject the
-    #                                  TF tensors this simulator builds.
-    backend = (info["backend"] or "").lower()
-    info["validated"] = info["major"] == 1 or backend == "tensorflow"
-
-    if info["major"] is not None and info["major"] >= 2 and backend == "jax":
-        raise RuntimeError(
-            f"meridian_simulator is a TensorFlow package, but google-meridian "
-            f"{info['version']} is running on its JAX backend, which cannot "
-            f"consume TensorFlow tensors (you would hit errors such as "
-            f"\"Error interpreting argument ... as an abstract array ... "
-            f"EagerTensor\").\n\n"
-            f"Fix by either:\n"
-            f"  (a) selecting Meridian's TensorFlow backend BEFORE importing "
-            f"meridian -- this is verified to work and reproduces 1.x output "
-            f"exactly:\n"
-            f"        import os\n"
-            f"        os.environ['MERIDIAN_BACKEND'] = 'tensorflow'\n"
-            f"        import meridian   # must come after the line above\n"
-            f"  (b) pinning Meridian 1.x:  pip install 'google-meridian<2'\n\n"
-            f"If Meridian was already imported, the environment variable has "
-            f"no effect -- restart the kernel and set it in the first cell."
-        )
+    # The backend no longer determines compatibility: the simulator hands
+    # numpy to Meridian and keeps its own RNG, so TF and JAX both work. What
+    # can still break is Meridian's own API surface -- e.g. 2.0 moved
+    # AdstockTransformer/HillTransformer from `model.transformers` to
+    # `model.adstock_hill`. Hence the gate is on major version, not backend.
+    info["validated"] = info["major"] in _TESTED_MERIDIAN_MAJORS
 
     if warn and not info["validated"]:
         _warnings.warn(
-            f"meridian_simulator is validated against google-meridian 1.x and "
-            f"against 2.x on its TensorFlow backend; found {info['version']} "
-            f"(backend={info['backend']}). If you hit dtype or backend errors, "
-            f"set MERIDIAN_BACKEND=tensorflow before importing meridian, or "
-            f"pin `pip install \"google-meridian<2\"`.",
+            f"meridian_simulator is tested against google-meridian major "
+            f"versions {sorted(_TESTED_MERIDIAN_MAJORS)}; found "
+            f"{info['version']} (backend={info['backend']}). The backend is "
+            f"not the risk -- the simulator is backend-agnostic -- but a new "
+            f"Meridian major may have moved or renamed the APIs it calls. If "
+            f"you hit AttributeError or ImportError from `meridian.*`, pin a "
+            f"tested major, e.g. `pip install \"google-meridian<3\"`.",
             UserWarning,
             stacklevel=2,
         )

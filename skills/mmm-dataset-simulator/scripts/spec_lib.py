@@ -232,6 +232,29 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
             f"Unknown geography.level '{level}'. Use 'national', 'custom', "
             f"or one of {sorted(GEO_SETS)}."
         )
+    # Population realism. Both default to the simulator's historical
+    # behaviour, so an existing spec reproduces bit-for-bit.
+    geo.setdefault("heterogeneous_population", False)
+    geo.setdefault("population_cv", 1.1)
+    if float(geo["population_cv"]) <= 0:
+        raise SpecError("geography.population_cv must be > 0.")
+    if geo.get("population_values") is not None:
+        vals = list(geo["population_values"])
+        if len(vals) != geo["n_geos"]:
+            raise SpecError(
+                f"geography.population_values has {len(vals)} entries but "
+                f"n_geos is {geo['n_geos']}."
+            )
+        if any(float(v) <= 0 for v in vals):
+            raise SpecError(
+                "every entry of geography.population_values must be positive."
+            )
+    if geo["n_geos"] == 1 and geo["heterogeneous_population"]:
+        raise SpecError(
+            "geography.heterogeneous_population has no meaning for a national "
+            "(single-geo) model. Remove it or use a geo-level model."
+        )
+
     if geo["n_geos"] > 1 and geo["n_geos"] < 5:
         raise SpecError(
             f"A geo-level model with {geo['n_geos']} geos is badly identified. "
@@ -282,6 +305,24 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
         c.setdefault("volume", arch["volume"])
         c.setdefault("unit", arch["unit"])
         c.setdefault("seasonal_flighting", 0.0)
+        # Cross-geo variation in per-capita media intensity. 0.0 is an exact
+        # no-op (consumes no randomness), which keeps existing specs stable.
+        c.setdefault("geo_intensity_cv", 0.0)
+        c.setdefault("geo_intensity_pop_corr", 0.0)
+        if float(c["geo_intensity_cv"]) < 0:
+            raise SpecError(
+                f"channel '{c['name']}': geo_intensity_cv must be >= 0."
+            )
+        if not -1.0 <= float(c["geo_intensity_pop_corr"]) <= 1.0:
+            raise SpecError(
+                f"channel '{c['name']}': geo_intensity_pop_corr must be in "
+                f"[-1, 1]."
+            )
+        if float(c["geo_intensity_cv"]) > 0 and s["geography"]["n_geos"] == 1:
+            raise SpecError(
+                f"channel '{c['name']}': geo_intensity_cv has no meaning for "
+                f"a national (single-geo) model."
+            )
         if c["kind"] not in ("media", "rf"):
             raise SpecError(f"Channel '{c['name']}' kind must be 'media' or 'rf'.")
         if not 0.0 <= float(c["adstock"]) < 1.0:
@@ -370,6 +411,90 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
                     f"'{d['driver']}', which is neither 'kpi' nor a paid channel "
                     f"({sorted(paid_names)})."
                 )
+
+    # -- brand mediator (full funnel) --------------------------------------
+    # Present only when the user asks for brand/upper-funnel effects. When set,
+    # each mediated channel's `true_roi` becomes its TOTAL ROI and is split
+    # into indirect (via brand equity) and remaining (direct) parts.
+    med = s.get("brand_mediator")
+    if med is not None:
+        med.setdefault("name", "branded_gqv")
+        med["name"] = _slug(med["name"])
+        # Meridian's own convention suffixes the mediator column `_control`;
+        # the simulator emits whatever name is given, so keep it explicit.
+        med.setdefault("adstock", 0.85)       # brand decays slower than response
+        med.setdefault("max_lag", 13)
+        med.setdefault("base", 100.0)
+        med.setdefault("target_cv", 0.15)
+        med.setdefault("noise_pct", 0.0)
+        med.setdefault("include_in_output", True)
+
+        if not 0.0 <= float(med["adstock"]) < 1.0:
+            raise SpecError(
+                f"brand_mediator.adstock must be in [0, 1), got "
+                f"{med['adstock']}."
+            )
+        if int(med["max_lag"]) < 0:
+            raise SpecError("brand_mediator.max_lag must be >= 0.")
+        if float(med["target_cv"]) <= 0:
+            raise SpecError("brand_mediator.target_cv must be > 0.")
+        if float(med["noise_pct"]) < 0:
+            raise SpecError("brand_mediator.noise_pct must be >= 0.")
+        if float(med["base"]) <= 0:
+            raise SpecError("brand_mediator.base must be > 0.")
+
+        shares = med.get("indirect_share")
+        if not shares:
+            raise SpecError(
+                "brand_mediator needs a non-empty 'indirect_share' map of "
+                "channel name -> fraction of that channel's TOTAL effect that "
+                "travels through brand equity, e.g. "
+                '{"youtube": 0.55, "display": 0.2}.'
+            )
+        clean = {}
+        for raw_name, share in shares.items():
+            ch = _slug(raw_name)
+            if ch not in paid_names:
+                raise SpecError(
+                    f"brand_mediator.indirect_share names '{ch}', which is "
+                    f"not a paid channel ({sorted(paid_names)})."
+                )
+            sh = float(share)
+            if not 0.0 <= sh < 1.0:
+                raise SpecError(
+                    f"brand_mediator.indirect_share['{ch}'] must be in "
+                    f"[0, 1), got {sh}. A share of exactly 1.0 would leave no "
+                    f"direct effect for the channel's coefficient to be "
+                    f"solved against."
+                )
+            clean[ch] = sh
+        med["indirect_share"] = clean
+
+        by_name = {c["name"]: c for c in s["channels"]}
+        missing = sorted(ch for ch, sh in clean.items()
+                         if sh > 0 and by_name[ch].get("true_roi") is None)
+        if missing:
+            raise SpecError(
+                f"brand_mediator: channels {missing} have a non-zero "
+                f"indirect_share but no true_roi. The split is a fraction of "
+                f"the channel's total ROI, so true_roi is required."
+            )
+
+        taken = (paid_names
+                 | {c["name"] for c in s.get("organic_channels", [])}
+                 | {c["name"] for c in s.get("controls", [])}
+                 | {d["name"] for d in s.get("collinear_distractors", [])}
+                 | {d["name"] for d in s.get("endogenous_distractors", [])})
+        if med["name"] in taken:
+            raise SpecError(
+                f"brand_mediator.name '{med['name']}' collides with another "
+                f"channel or variable name."
+            )
+        if s["geography"]["n_geos"] == 1 and med["max_lag"] >= s["_n_times"]:
+            raise SpecError(
+                f"brand_mediator.max_lag ({med['max_lag']}) must be shorter "
+                f"than the simulation ({s['_n_times']} weeks)."
+            )
 
     # -- promos -----------------------------------------------------------
     for p in s.setdefault("promo_events", []):

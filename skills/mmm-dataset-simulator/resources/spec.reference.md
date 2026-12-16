@@ -204,3 +204,49 @@ experiment with `bias_pct: -0.25` so naive calibration pulls the wrong way.
 
 **Incrementality demo** — one windowed experiment with `se_pct: 0.10`, plus a
 second with `bias_pct: -0.3` to contrast good and bad calibration.
+
+---
+
+## `brand_mediator` (optional object) — full funnel
+
+Builds a brand-equity mediator so each channel's ROI splits into
+`indirect` (media → brand equity → KPI) and `remaining` (direct).
+**When present, every channel's `true_roi` is its TOTAL ROI.**
+
+| Field | Default | Notes |
+|---|---|---|
+| `name` | `"branded_gqv"` | Emitted column name. Must not collide with any channel or variable. |
+| `indirect_share` | **required** | Map of paid channel name → fraction of that channel's total effect routed through brand equity. Each in `[0, 1)`; exactly 1.0 is rejected because it leaves no direct effect to solve against. Channels omitted have **no** brand pathway, and a correct model must estimate their indirect ROI as 0. |
+| `adstock` | `0.85` | Carryover on the media → mediator path, in `[0, 1)`. Brand effects decay slower than response effects, so this is usually above a channel's own adstock. |
+| `max_lag` | `13` | Adstock window for that path. |
+| `base` | `100.0` | Level the emitted index sits at. |
+| `target_cv` | `0.15` | Relative variation of the emitted series. Solved, not hand-tuned. Real branded-search indices move ~0.10–0.25. |
+| `noise_pct` | `0.0` | Multiplicative measurement noise on the emitted column. Ground truth is computed from the noiseless signal, so this does not pollute the scoring key. |
+| `include_in_output` | `true` | Set `false` to withhold the column, making the mediated effect unobservable — a useful control condition. |
+
+Every channel in `indirect_share` must have a `true_roi`, since the split is a
+fraction of it. Requires Meridian 2.x to *fit* (the analyzer class is 2.x-only);
+simulating works on any supported version.
+
+---
+
+## Geo realism fields
+
+Opt-in; defaults reproduce the simulator's historical behaviour exactly.
+
+### `geography`
+
+| Field | Default | Notes |
+|---|---|---|
+| `heterogeneous_population` | `false` | Right-skewed populations instead of uniform. Default uniform gives max/min ≈ 9.6; real US states ≈ 67. Rejected for national (single-geo) models. |
+| `population_cv` | `1.1` | Target spread when the above is on. Reproduces the 50-state max/min ratio; use ≈1.3 to match CV and Gini instead. |
+| `population_values` | `null` | Explicit per-geo populations, length `n_geos`. Overrides both draws and consumes no randomness. |
+
+### Per-channel (paid and organic)
+
+| Field | Default | Notes |
+|---|---|---|
+| `geo_intensity_cv` | `0.0` | Cross-geo variation in per-capita media intensity. `0.0` is an exact no-op. **Without it, spend is almost a deterministic function of population** (measured corr +0.998, per-capita spend CV 3.7%), so the geo dimension carries little independent information about media response. ≈0.35 is realistic. Total volume is preserved, so the spend calibration is unaffected. |
+| `geo_intensity_pop_corr` | `0.0` | Correlation between per-capita intensity and log population, in `[-1, 1]`. Positive = larger geos targeted harder per head (urban skew), which creates genuine population-media confounding. Only active when `geo_intensity_cv > 0`. |
+
+Both are rejected for national (single-geo) models, where they have no meaning.
