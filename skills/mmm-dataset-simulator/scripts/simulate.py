@@ -53,6 +53,7 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
         EndogenousVariableConfig,
         ExperimentConfig,
         MediaChannelConfig,
+        MediatorConfig,
         OrganicMediaChannelConfig,
         PromoEventConfig,
         RFChannelConfig,
@@ -76,6 +77,8 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
             impression_mean_time=0.60 * vol,
             impression_std=0.28 * vol,
             seasonal_flighting=float(c["seasonal_flighting"]),
+            geo_intensity_cv=float(c["geo_intensity_cv"]),
+            geo_intensity_pop_corr=float(c["geo_intensity_pop_corr"]),
         )
         if c["kind"] == "rf":
             rf.append(RFChannelConfig(beta_rf_std=0.15, **common))
@@ -150,6 +153,20 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
         for e in spec["experiments"]
     ]
 
+    med_spec = spec.get("brand_mediator")
+    mediator = None
+    if med_spec is not None:
+        mediator = MediatorConfig(
+            name=med_spec["name"],
+            indirect_share=dict(med_spec["indirect_share"]),
+            alpha=float(med_spec["adstock"]),
+            max_lag=int(med_spec["max_lag"]),
+            base=float(med_spec["base"]),
+            target_cv=float(med_spec["target_cv"]),
+            noise_pct=float(med_spec["noise_pct"]),
+            include_in_output=bool(med_spec["include_in_output"]),
+        )
+
     b = spec["baseline"]
     seasonality = []
     if float(b["annual_amplitude"]) > 0:
@@ -170,6 +187,7 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
         endogenous_variables=endogenous,
         promo_events=promos,
         experiments=experiments,
+        mediator=mediator,
         kpi_noise_pct=float(spec["kpi"]["noise_pct"]),
         baseline=BaselineConfig(
             tau_mean=15.0, tau_std=1.0,
@@ -177,6 +195,10 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
             trend_slope=float(b["trend"]),
             noise_std=float(b["noise_std"]),
             seasonality=seasonality,
+            heterogeneous_population=bool(
+                spec["geography"]["heterogeneous_population"]),
+            population_cv=float(spec["geography"]["population_cv"]),
+            population_values=spec["geography"].get("population_values"),
         ),
     )
 
@@ -250,10 +272,29 @@ def finalize(spec: dict, res, unit_costs: dict) -> tuple[pd.DataFrame, dict]:
     revenue = float((df["conversions"] * df["revenue_per_conversion"]).sum())
 
     gt = res.ground_truth
-    roi_true = dict(zip(list(res.channel_names) + list(res.rf_channel_names),
-                        [float(x) for x in np.concatenate([
-                            np.asarray(gt["roi_m"]).ravel(),
-                            np.asarray(gt["roi_rf"]).ravel()])]))
+    paid_order = list(res.channel_names) + list(res.rf_channel_names)
+
+    # With a brand mediator, `roi_m` / `roi_rf` are the REMAINING (direct)
+    # ROIs -- they come from coefficients back-solved against only the
+    # non-mediated share. The channel's headline truth is `roi_total`.
+    #
+    # Comparing the direct ROI against a total target produces nonsense: on a
+    # 55%-mediated channel with a 2.20 total target it reported "realised 1.00,
+    # 54% off" when the run was in fact correct (1.00 direct + 1.21 indirect =
+    # 2.21). Media revenue share was understated the same way.
+    roi_decomp = {}
+    if "roi_total" in gt:
+        tot = np.asarray(gt["roi_total"]).ravel()
+        rem = np.asarray(gt["roi_remaining"]).ravel()
+        ind = np.asarray(gt["roi_indirect"]).ravel()
+        roi_true = {n: float(tot[i]) for i, n in enumerate(paid_order)}
+        roi_decomp = {n: {"remaining": float(rem[i]), "indirect": float(ind[i])}
+                      for i, n in enumerate(paid_order)}
+    else:
+        roi_true = dict(zip(paid_order,
+                            [float(x) for x in np.concatenate([
+                                np.asarray(gt["roi_m"]).ravel(),
+                                np.asarray(gt["roi_rf"]).ravel()])]))
     media_revenue = sum(spend[n] * roi_true[n] for n in names)
 
     channels = []
@@ -267,6 +308,9 @@ def finalize(spec: dict, res, unit_costs: dict) -> tuple[pd.DataFrame, dict]:
             "target_spend_share": float(c["spend_share"]),
             "target_roi": float(c["true_roi"]),
             "TRUE_ROI": roi_true[n],
+            **({"TRUE_ROI_indirect": roi_decomp[n]["indirect"],
+                "TRUE_ROI_remaining": roi_decomp[n]["remaining"]}
+               if n in roi_decomp else {}),
             "cost_per_unit": float(unit_costs[n]),
             "true_adstock": float(c["adstock"]),
             "true_saturation_ec": float(c["saturation_ec"]),
@@ -311,7 +355,11 @@ def finalize(spec: dict, res, unit_costs: dict) -> tuple[pd.DataFrame, dict]:
                 f"{c['channel']}: realised TRUE_ROI {c['TRUE_ROI']:.2f} is "
                 f"{roi_drift:.0%} from the requested {c['target_roi']:.2f}. "
                 "target_roi fixes the EXPECTED ROI; this draw landed off it. "
-                "Change `seed` if you need it closer.")
+                "Change `seed` if you need it closer."
+                + (" (TRUE_ROI is the TOTAL: indirect "
+                   f"{c['TRUE_ROI_indirect']:.2f} + remaining "
+                   f"{c['TRUE_ROI_remaining']:.2f}.)"
+                   if "TRUE_ROI_indirect" in c else ""))
     ms = report["media_revenue_share_realised"]
     if abs(ms - report["media_revenue_share_target"]) > 0.02:
         report["warnings"].append(
@@ -377,7 +425,9 @@ def main() -> int:
         print()
         t = pd.DataFrame(report["channels"]).set_index("channel")
         print(t[["unit", "spend", "spend_share", "target_spend_share",
-                 "target_roi", "TRUE_ROI"]].to_string(
+                 "target_roi", "TRUE_ROI"]
+                 + (["TRUE_ROI_indirect", "TRUE_ROI_remaining"]
+                    if "TRUE_ROI_indirect" in t.columns else [])].to_string(
                      float_format=lambda v: f"{v:,.3f}"))
         print(f"\ntotal spend            {report['total_spend']:,.0f}")
         print(f"total revenue          {report['total_revenue']:,.0f}")

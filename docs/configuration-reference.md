@@ -138,3 +138,17 @@ The non-media demand structure: `baseline_gt = tau_g + mu_t + trend_t + seasonal
 
 - `BaselineConfig.noise_std` — *structural* noise inside the baseline (demand volatility). Additive, per-capita, part of the data-generating process the model should absorb into its baseline.
 - `SimulationConfig.kpi_noise_pct` — *observation* noise on the final KPI (measurement error). Multiplicative, expressed as a CV, applied after everything else. This is the "how messy are the sales data" knob; realized CV is recorded in the ground truth.
+
+## MediatorConfig
+
+Brand-equity mediator for full-funnel simulation. Full field list in the
+[API reference](api-reference.md); the construction, the two-stage fitting
+recipe and the traps are in **[Full-funnel modelling](full-funnel.md)**.
+
+## Population fields on BaselineConfig
+
+`heterogeneous_population`, `population_cv` and `population_values`, plus
+`geo_intensity_cv` / `geo_intensity_pop_corr` on each channel config, are
+documented with their measured effects in
+**[Population and geo heterogeneity](population.md)**. All default to the
+historical behaviour and consume no extra randomness when left alone.

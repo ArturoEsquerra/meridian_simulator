@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import tensorflow as tf
 import xarray as xr
 
 from meridian_simulator.utils import (

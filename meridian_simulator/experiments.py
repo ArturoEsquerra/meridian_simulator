@@ -55,7 +55,7 @@ def lognormal_from_point_and_se(
         standard_error: Standard error of the estimate (> 0).
 
     Returns:
-        (mu, sigma) for ``tfp.distributions.LogNormal(mu, sigma)``.
+        (mu, sigma) for a ``LogNormal(mu, sigma)`` ROI prior.
     """
     if point_estimate <= 0:
         raise ValueError(
@@ -177,12 +177,16 @@ def build_calibration_priors(
 
     Usage with Meridian::
 
-        import tensorflow_probability as tfp
+        # `backend.tfd` resolves to whichever TFP substrate Meridian's active
+        # backend uses (TensorFlow or JAX). Importing `tensorflow_probability`
+        # directly yields TF distributions, which Meridian rejects when it is
+        # running on its JAX backend -- the default since 2.0.
+        from meridian import backend
         from meridian.model import prior_distribution, spec
 
         cal = result.ground_truth["experiment_calibration"]
         prior = prior_distribution.PriorDistribution(
-            roi_m=tfp.distributions.LogNormal(
+            roi_m=backend.tfd.LogNormal(
                 cal["roi_mu"].astype("float32"),
                 cal["roi_sigma"].astype("float32"),
             )

@@ -7,11 +7,10 @@ structurally identical to paid media channels, minus cost simulation.
 from __future__ import annotations
 
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 from meridian_simulator.config import OrganicMediaChannelConfig, OrganicRFChannelConfig
-from meridian_simulator.utils import as_float
+from meridian_simulator import priors
+from meridian_simulator.utils import FLOAT_DTYPE, as_float
 from meridian_simulator.media import (
     simulate_impressions,
     simulate_reach_frequency,
@@ -23,9 +22,10 @@ from meridian_simulator.media import (
 def simulate_organic_media(
     media_cfgs: list[OrganicMediaChannelConfig],
     rf_cfgs: list[OrganicRFChannelConfig],
-    p_g: tf.Tensor,
+    p_g: np.ndarray,
     n_times: int,
     prior,  # PriorDistribution broadcast object (for sampling missing params)
+    rng: np.random.Generator,
 ) -> dict:
     """Simulate organic impression-based and R&F channels.
 
@@ -50,29 +50,29 @@ def simulate_organic_media(
 
     # ---- Impression-based organic channels ----------------------------------
     if n_om > 0:
-        imp_sim = simulate_impressions(media_cfgs, n_geos, n_times, p_g)
+        imp_sim = simulate_impressions(media_cfgs, n_geos, n_times, p_g, rng)
         org_imp_gtm = imp_sim["impression_gtm"]
 
         tr = transform_media(org_imp_gtm, p_g)
         trans_oipc = tr.get(
             "transformed_ipc_gtm",
-            tf.zeros((n_geos, n_times, 0), dtype=tf.float32),
+            np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE),
         )
 
         alpha_om = (
-            tf.constant([c.alpha for c in media_cfgs], dtype=tf.float32)
+            as_float([c.alpha for c in media_cfgs])
             if all(c.alpha is not None for c in media_cfgs)
-            else as_float(prior.alpha_om.sample())
+            else priors.sample(prior.alpha_om, rng)
         )
         ec_om = (
-            tf.constant([c.ec for c in media_cfgs], dtype=tf.float32)
+            as_float([c.ec for c in media_cfgs])
             if all(c.ec is not None for c in media_cfgs)
-            else as_float(prior.ec_om.sample())
+            else priors.sample(prior.ec_om, rng)
         )
         slope_om = (
-            tf.constant([c.slope for c in media_cfgs], dtype=tf.float32)
+            as_float([c.slope for c in media_cfgs])
             if all(c.slope is not None for c in media_cfgs)
-            else as_float(prior.slope_om.sample())
+            else priors.sample(prior.slope_om, rng)
         )
         max_lag_om = max((c.max_lag for c in media_cfgs), default=8)
         org_media_transformed = _apply_adstock_hill(
@@ -81,58 +81,58 @@ def simulate_organic_media(
 
         beta_om_vals = [
             float(
-                tfp.distributions.Normal(c.beta_om_mean, 0.1).sample().numpy()
+                rng.normal(c.beta_om_mean, 0.1)
             )
             for c in media_cfgs
         ]
         eta_om_vals = [
             float(
-                tfp.distributions.HalfNormal(c.beta_om_std).sample().numpy()
+                abs(rng.normal(0.0, c.beta_om_std))
             )
             for c in media_cfgs
         ]
-        beta_om = tf.constant(beta_om_vals, dtype=tf.float32)
-        eta_om = tf.constant(eta_om_vals, dtype=tf.float32)
-        dev_om = tfp.distributions.Normal(0.0, 1.0).sample([n_geos, n_om])
-        beta_gom = tf.exp(beta_om + eta_om * dev_om)
+        beta_om = as_float(beta_om_vals)
+        eta_om = as_float(eta_om_vals)
+        dev_om = as_float(rng.normal(0.0, 1.0, size=(n_geos, n_om)))
+        beta_gom = np.exp(beta_om + eta_om * dev_om)
     else:
-        org_imp_gtm = tf.zeros((n_geos, n_times, 0), dtype=tf.float32)
+        org_imp_gtm = np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE)
         trans_oipc = org_imp_gtm
         org_media_transformed = org_imp_gtm
-        alpha_om = ec_om = slope_om = tf.zeros((0,))
-        beta_om = eta_om = tf.zeros((0,))
-        beta_gom = tf.zeros((n_geos, 0))
+        alpha_om = ec_om = slope_om = np.zeros((0,), dtype=FLOAT_DTYPE)
+        beta_om = eta_om = np.zeros((0,), dtype=FLOAT_DTYPE)
+        beta_gom = np.zeros((n_geos, 0), dtype=FLOAT_DTYPE)
 
     # ---- Organic R&F channels -----------------------------------------------
     if n_orf > 0:
-        orf_sim = simulate_impressions(rf_cfgs, n_geos, n_times, p_g)
+        orf_sim = simulate_impressions(rf_cfgs, n_geos, n_times, p_g, rng)
         orf_imp_gtm = orf_sim["impression_gtm"]
         orf_ipc_gtm = orf_sim["ipc_gtm"]
 
-        orf_derived = simulate_reach_frequency(orf_ipc_gtm, orf_imp_gtm, p_g)
+        orf_derived = simulate_reach_frequency(orf_ipc_gtm, orf_imp_gtm, p_g, rng)
         org_reach_gtm = orf_derived["reach_gtm"]
         org_freq_gtm = orf_derived["freq_gtm"]
 
-        tr_orf = transform_media(tf.zeros((n_geos, n_times, 0)), p_g, org_reach_gtm)
+        tr_orf = transform_media(np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE), p_g, org_reach_gtm)
         trans_orpc = tr_orf.get(
             "transformed_rpc_gtm",
-            tf.zeros((n_geos, n_times, 0), dtype=tf.float32),
+            np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE),
         )
 
         alpha_orf = (
-            tf.constant([c.alpha for c in rf_cfgs], dtype=tf.float32)
+            as_float([c.alpha for c in rf_cfgs])
             if all(c.alpha is not None for c in rf_cfgs)
-            else as_float(prior.alpha_orf.sample())
+            else priors.sample(prior.alpha_orf, rng)
         )
         ec_orf = (
-            tf.constant([c.ec for c in rf_cfgs], dtype=tf.float32)
+            as_float([c.ec for c in rf_cfgs])
             if all(c.ec is not None for c in rf_cfgs)
-            else as_float(prior.ec_orf.sample())
+            else priors.sample(prior.ec_orf, rng)
         )
         slope_orf = (
-            tf.constant([c.slope for c in rf_cfgs], dtype=tf.float32)
+            as_float([c.slope for c in rf_cfgs])
             if all(c.slope is not None for c in rf_cfgs)
-            else as_float(prior.slope_orf.sample())
+            else priors.sample(prior.slope_orf, rng)
         )
         max_lag_orf = max((c.max_lag for c in rf_cfgs), default=8)
         org_rf_transformed = _apply_adstock_hill(
@@ -142,27 +142,27 @@ def simulate_organic_media(
 
         beta_orf_vals = [
             float(
-                tfp.distributions.Normal(c.beta_orf_mean, 0.1).sample().numpy()
+                rng.normal(c.beta_orf_mean, 0.1)
             )
             for c in rf_cfgs
         ]
         eta_orf_vals = [
             float(
-                tfp.distributions.HalfNormal(c.beta_orf_std).sample().numpy()
+                abs(rng.normal(0.0, c.beta_orf_std))
             )
             for c in rf_cfgs
         ]
-        beta_orf_t = tf.constant(beta_orf_vals, dtype=tf.float32)
-        eta_orf_t = tf.constant(eta_orf_vals, dtype=tf.float32)
-        dev_orf = tfp.distributions.Normal(0.0, 1.0).sample([n_geos, n_orf])
-        beta_gorf = tf.exp(beta_orf_t + eta_orf_t * dev_orf)
+        beta_orf_t = as_float(beta_orf_vals)
+        eta_orf_t = as_float(eta_orf_vals)
+        dev_orf = as_float(rng.normal(0.0, 1.0, size=(n_geos, n_orf)))
+        beta_gorf = np.exp(beta_orf_t + eta_orf_t * dev_orf)
     else:
-        org_reach_gtm = tf.zeros((n_geos, n_times, 0), dtype=tf.float32)
+        org_reach_gtm = np.zeros((n_geos, n_times, 0), dtype=FLOAT_DTYPE)
         org_freq_gtm = org_reach_gtm
         org_rf_transformed = org_reach_gtm
-        alpha_orf = ec_orf = slope_orf = tf.zeros((0,))
-        beta_orf_t = eta_orf_t = tf.zeros((0,))
-        beta_gorf = tf.zeros((n_geos, 0))
+        alpha_orf = ec_orf = slope_orf = np.zeros((0,), dtype=FLOAT_DTYPE)
+        beta_orf_t = eta_orf_t = np.zeros((0,), dtype=FLOAT_DTYPE)
+        beta_gorf = np.zeros((n_geos, 0), dtype=FLOAT_DTYPE)
 
     return {
         "organic_impression_gtm": org_imp_gtm,

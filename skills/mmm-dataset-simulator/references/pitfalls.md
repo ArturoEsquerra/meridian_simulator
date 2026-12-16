@@ -263,3 +263,74 @@ So: never conclude "the model is fine" from fit statistics. Check ROI recovery
 against truth when you have it, and when you do not, check the Search/media
 volume metrics' correlation with your demand controls, the implied unit
 economics, and an incrementality test.
+
+## 14. `population_scaled_controls` breaks identification of index controls
+
+Meridian recommends population-scaling query-volume controls, and for real data
+that is correct: GQV is a *count* that grows with population. The simulator's
+context variables are **indices** -- an AR(1) series around a fixed mean (e.g.
+100), on the same scale in every geo. Population-scaling them imposes a
+geo-varying rescaling the generative process never had, and `gamma_c` / `xi_c`
+stop being identified.
+
+Measured (156 weeks x 20 geos, 4 chains x 1000 draws), max R-hat:
+
+| config | with `population_scaled_controls` | without |
+|---|---|---|
+| full-funnel Stage 2 | 4.15 | **1.010** |
+| single-stage (no mediator) | 8.33 | **1.013** |
+
+The worst parameter is the control coefficient, which is what points at the
+cause. **Do not copy `population_scaled_controls` from Google's demo notebooks
+when fitting simulated data**, unless you have configured the control to be
+count-like rather than index-like.
+
+## 15. Too few knots is ruinous, and R-hat will not warn you
+
+Fitting the Stage 2 model at several knot counts against a true simulated
+baseline of 10 knots (156 weeks x 20 geos, 4 chains x 1000 draws):
+
+| model knots | max R-hat | mean abs ROI error |
+|---|---|---|
+| 5 | 1.011 | **91.0 %** |
+| 10 (= truth) | 1.010 | 32.8 % |
+| 20 | 1.088 | **20.7 %** |
+| 36 | 1.019 | 21.7 % |
+
+Three things follow:
+
+1. **Err high, not low.** Baseline variation the spline cannot represent is
+   absorbed by the media coefficients instead, which is what produces the 91%
+   error at 5 knots. Over-parameterising costs almost nothing.
+2. **Matching the true knot count is not optimal** -- 20 beat 10.
+3. **Convergence is not a specification check.** The 5-knot model converged
+   beautifully (R-hat 1.011) while being 91% wrong. A clean R-hat says nothing
+   about whether the baseline is flexible enough.
+
+Knot count has essentially no effect on convergence once pitfall 14 is fixed
+(all configurations <= 1.09), so do not reach for knots when diagnosing R-hat.
+
+## 16. Full funnel is not the fragile part
+
+A common assumption is that two-stage (full-funnel) modelling is harder to
+converge than single-stage. Measured on the same data, same sampling budget:
+
+| model | max R-hat |
+|---|---|
+| full funnel (mediator as `organic_media`, saturation `none`) | 1.010 |
+| single-stage, mediator dropped | 1.013 |
+
+They are indistinguishable. When a full-funnel model will not converge, look
+first at pitfalls 14 and 11 -- not at the two-stage structure.
+
+Note also that some Stage 2 parameters are **structurally unused** and have
+flat posteriors by construction, so a naive `max(R-hat)` over all parameters
+will condemn a converged model:
+
+- `ec_om`, `slope_om` -- the mediator's saturation parameters, unused precisely
+  because `saturation_spec` sets it to `"none"`;
+- `slope_m` -- fixed by a `Deterministic` prior by default.
+
+They appear as all-NaN, which is also what raises Meridian's own "All-NaN axis
+encountered" warning. Drop parameters whose R-hat is entirely NaN before
+taking the maximum.

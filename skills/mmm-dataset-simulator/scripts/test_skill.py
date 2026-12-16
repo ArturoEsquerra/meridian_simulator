@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import pathlib
 import sys
 from pathlib import Path
 
@@ -273,7 +274,7 @@ def t_examples():
 
 def main() -> int:
     for fn in (t_archetypes, t_dates, t_shares, t_validation, t_geography,
-               t_promo_dates, t_notebook, t_examples):
+               t_promo_dates, t_notebook, t_full_funnel, t_examples):
         fn()
     print()
     if FAILS:
@@ -281,6 +282,115 @@ def main() -> int:
         return 1
     print("all checks passed")
     return 0
+
+
+
+# ---------------------------------------------------------------------------
+# Full funnel + geo realism
+# ---------------------------------------------------------------------------
+
+
+def _ff_spec(**over):
+    spec = {
+        "name": "ff",
+        "geography": {"level": "us_states", "n_geos": 10},
+        "date_range": {"start": "2024-01-01", "end": "2025-12-28"},
+        "channels": [
+            {"name": "search", "true_roi": 3.0, "spend_share": 0.5},
+            {"name": "video", "true_roi": 2.0, "spend_share": 0.5},
+        ],
+        "brand_mediator": {"indirect_share": {"video": 0.5}},
+    }
+    spec.update(over)
+    return spec
+
+
+def t_full_funnel():
+    print("full funnel + geo realism")
+    # defaults fill in
+    s = spec_lib.normalize(_ff_spec())
+    med = s["brand_mediator"]
+    check("mediator defaults applied",
+          med["adstock"] == 0.85 and med["max_lag"] == 13
+          and med["target_cv"] == 0.15 and med["include_in_output"] is True)
+    check("mediator channel names slugged", "video" in med["indirect_share"])
+    check("geo population defaults off",
+          s["geography"]["heterogeneous_population"] is False)
+    check("geo intensity defaults off",
+          all(c["geo_intensity_cv"] == 0.0 for c in s["channels"]))
+
+    # indirect_share must name a real paid channel
+    expect_error("mediator rejects unknown channel",
+                 _ff_spec(brand_mediator={"indirect_share": {"nope": 0.3}}),
+                 "not a paid channel")
+    expect_error("mediator rejects share == 1.0",
+                 _ff_spec(brand_mediator={"indirect_share": {"video": 1.0}}),
+                 "must be in")
+    expect_error("mediator rejects empty indirect_share",
+                 _ff_spec(brand_mediator={"indirect_share": {}}),
+                 "indirect_share")
+    expect_error("mediator rejects adstock >= 1",
+                 _ff_spec(brand_mediator={"indirect_share": {"video": 0.5},
+                                          "adstock": 1.0}),
+                 "adstock")
+
+    # a mediated channel needs a true_roi, since the split is a fraction of it
+    no_roi = _ff_spec()
+    no_roi["channels"] = [
+        {"name": "search", "true_roi": 3.0, "spend_share": 0.5},
+        {"name": "video", "spend_share": 0.5},
+    ]
+    expect_error("mediator requires true_roi on mediated channels",
+                 no_roi, "true_roi")
+
+    # name collisions would silently overwrite a column
+    collide = _ff_spec()
+    collide["controls"] = [{"name": "branded_gqv"}]
+    expect_error("mediator rejects name collision", collide, "collides")
+
+    # population knobs
+    expect_error("population_cv must be positive",
+                 _ff_spec(geography={"level": "us_states", "n_geos": 10,
+                                     "population_cv": 0}),
+                 "population_cv")
+    expect_error("population_values length is checked",
+                 _ff_spec(geography={"level": "us_states", "n_geos": 10,
+                                     "population_values": [1, 2]}),
+                 "population_values")
+    expect_error("heterogeneous_population rejected for national",
+                 {"name": "n", "geography": {"level": "national",
+                                             "heterogeneous_population": True},
+                  "date_range": {"start": "2024-01-01", "end": "2025-12-28"},
+                  "channels": [{"name": "a", "true_roi": 2.0,
+                                "spend_share": 1.0}]},
+                 "national")
+
+    # geo intensity validation
+    bad_cv = _ff_spec()
+    bad_cv["channels"][0]["geo_intensity_cv"] = -0.1
+    expect_error("geo_intensity_cv must be >= 0", bad_cv, "geo_intensity_cv")
+    bad_rho = _ff_spec()
+    bad_rho["channels"][0]["geo_intensity_cv"] = 0.3
+    bad_rho["channels"][0]["geo_intensity_pop_corr"] = 1.5
+    expect_error("geo_intensity_pop_corr must be in [-1, 1]", bad_rho,
+                 "geo_intensity_pop_corr")
+
+    # the vendored analyzer must be present and look like the real thing
+    vendor = (pathlib.Path(__file__).resolve().parent.parent
+              / "resources" / "vendor" / "analyzer_full_funnel.py")
+    check("vendored AnalyzerFullFunnel present", vendor.exists())
+    if vendor.exists():
+        src = vendor.read_text()
+        check("vendored file records provenance",
+              "github.com/google/meridian" in src and "Apache" in src)
+        check("vendored file defines the class",
+              "class AnalyzerFullFunnel(analyzer.Analyzer)" in src)
+        # The message is wrapped across two source lines upstream, so match
+        # the stable prefix rather than the full sentence.
+        check("vendored file validates effect_type",
+              "Invalid effect_type" in src)
+        check("vendored file supports all three effect types",
+              all(f"{t}" in src for t in ("indirect", "remaining", "total")))
 
 
 if __name__ == "__main__":

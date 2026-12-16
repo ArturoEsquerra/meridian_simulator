@@ -24,6 +24,7 @@ from meridian_simulator.config import (
     CollinearVariableConfig,
     ContextVariableConfig,
     EndogenousVariableConfig,
+    MediatorConfig,
     ExperimentConfig,
     MediaChannelConfig,
     NonMediaChannelConfig,
@@ -36,7 +37,7 @@ from meridian_simulator.config import (
 )
 
 
-__version__ = "2.2.2"
+__version__ = "3.0.0"
 
 
 def __getattr__(name):
@@ -61,6 +62,7 @@ __all__ = [
     "ContextVariableConfig",
     "CollinearVariableConfig",
     "EndogenousVariableConfig",
+    "MediatorConfig",
     "ExperimentConfig",
     "PromoEventConfig",
     "BaselineConfig",

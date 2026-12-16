@@ -22,9 +22,11 @@ from meridian_simulator import baseline as ms_baseline
 from meridian_simulator import config as ms_config
 from meridian_simulator import context as ms_context
 from meridian_simulator import experiments as ms_experiments
+from meridian_simulator import funnel as ms_funnel
 from meridian_simulator import media as ms_media
 from meridian_simulator import organic as ms_organic
 from meridian_simulator import output as ms_output
+from meridian_simulator import priors as ms_priors
 from meridian_simulator import simulator as ms_simulator
 
 OUT = Path(__file__).resolve().parent / "api-reference.md"
@@ -173,7 +175,8 @@ All public names import from the package root:
         ms_config.OrganicRFChannelConfig, ms_config.NonMediaChannelConfig,
         ms_config.ContextVariableConfig, ms_config.CollinearVariableConfig,
         ms_config.EndogenousVariableConfig, ms_config.PromoEventConfig,
-        ms_config.ExperimentConfig, ms_config.BaselineConfig,
+        ms_config.ExperimentConfig, ms_config.MediatorConfig,
+        ms_config.BaselineConfig,
         ms_config.SeasonalityComponent,
     ]:
         render_dataclass(cls, L)
@@ -195,7 +198,12 @@ All public names import from the package root:
          [ms_augment.simulate_collinear_variables,
           ms_augment.simulate_endogenous_variables,
           ms_augment.apply_promo_events, ms_augment.apply_kpi_noise]),
-        ("baseline", ms_baseline, [ms_baseline.simulate_baseline]),
+        ("baseline", ms_baseline,
+         [ms_baseline.simulate_baseline, ms_baseline.draw_population]),
+        ("funnel", ms_funnel,
+         [ms_funnel.solve_mediator, ms_funnel.adstock_for_mediator,
+          ms_funnel.direct_roi_targets]),
+        ("priors", ms_priors, [ms_priors.sample, ms_priors.sample_many]),
         ("media", ms_media,
          [ms_media.simulate_paid_media, ms_media.simulate_impressions,
           ms_media.simulate_reach_frequency]),

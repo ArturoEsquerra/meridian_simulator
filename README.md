@@ -29,31 +29,26 @@ Requires Python ≥ 3.10 and `google-meridian` (the simulator reuses Meridian's 
 
 ### Meridian version compatibility
 
-**Default: `google-meridian` 1.x**, pinned automatically (`>=1.6,<2`) so a plain install always works.
-
-Meridian **2.0.0** (2026-09-03) changed its default compute backend from TensorFlow to **JAX**. Because this simulator builds TensorFlow tensors, the JAX backend is incompatible — Meridian's JAX ops reject TF tensors. Verified matrix:
-
-| Meridian | Backend | Status |
-|---|---|---|
-| 1.x | TensorFlow (only) | ✅ Works |
-| 2.x | TensorFlow | ✅ Works — output **bit-identical** to 1.x |
-| 2.x | JAX (2.x default) | ❌ Not supported |
-
-Running 2.x on JAX raises a `RuntimeError` naming the fix, rather than failing later with a confusing tensor-type error.
-
-**On Colab**, pin explicitly — a bare `pip install google-meridian` now resolves to 2.x:
+**On Colab**, no pin or backend selection is needed:
 
 ```python
-%pip install -q "google-meridian<2"
 %pip install -q git+https://github.com/ArturoEsquerra/meridian_simulator.git
 ```
 
-**To use Meridian 2.x**, select its TensorFlow backend in the very first cell, before anything imports `meridian`:
+The simulator is **backend-agnostic**: it hands Meridian numpy arrays — the only
+array type both of Meridian's backends accept — and draws all randomness from
+its own `np.random.Generator`. A given seed therefore produces the **same
+dataset on every version and backend**.
 
-```python
-import os
-os.environ["MERIDIAN_BACKEND"] = "tensorflow"   # must precede `import meridian`
-```
+| Meridian | Backend | Status |
+|---|---|---|
+| 1.7.0 | TensorFlow | Works |
+| 2.2.2 | TensorFlow (`MERIDIAN_BACKEND=tensorflow`) | Works |
+| 2.2.2 | JAX (the 2.x default) | Works |
+
+Every row is tested on every change. The package declares **no `tensorflow` or
+`tensorflow-probability` dependency** — Meridian pulls in whichever framework
+its own backend needs.
 
 Full instructions: [docs/meridian-2-compatibility.md](docs/meridian-2-compatibility.md).
 
@@ -174,6 +169,8 @@ Contestants receive `result.geo_df` (traps included, promo flags absent). You ke
 | [Configuration Reference](docs/configuration-reference.md) | Every dataclass and field, with defaults and guidance |
 | [Advanced Features](docs/advanced-features.md) | Traps, promo modes (`baseline_only`, negative shocks), flighting, noise — with the math |
 | [Ground Truth Reference](docs/ground-truth-reference.md) | Every key in `result.ground_truth` |
+| [Full-Funnel Modelling](docs/full-funnel.md) | Brand-equity mediator, the two-stage recipe, exact indirect/remaining ROI, and the traps that break it |
+| [Population & Geo Heterogeneity](docs/population.md) | Skewed populations, cross-geo media intensity, and why not to population-scale index controls |
 | [examples/](examples/) | Runnable scripts: quickstart, competition dataset, traps & realism study |
 | [CHANGELOG](CHANGELOG.md) | Version history and compatibility notes |
 

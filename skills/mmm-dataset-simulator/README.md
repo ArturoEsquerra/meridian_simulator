@@ -134,3 +134,35 @@ that channel's back-solved coefficient, leaving target ROIs intact.
 can land 5–20% off. `simulate.py` emits warnings when it does, and the skill
 requires the agent to pass them on rather than present the requested number as
 achieved.
+
+## Full funnel and geo realism
+
+Three capabilities added in simulator 3.0.0:
+
+- **`brand_mediator`** — simulate brand equity as a real causal pathway, so each
+  channel's ROI splits into `indirect` (via brand) and `remaining` (direct),
+  both known exactly. The generated notebook fits the two-stage model, runs
+  Google's `AnalyzerFullFunnel` (vendored at `resources/vendor/`, since it is
+  not part of the Meridian library) and compares the recovered split to the
+  truth. Requires Meridian 2.x to fit.
+- **`geography.heterogeneous_population`** — right-skewed market sizes, instead
+  of a uniform draw whose max/min is ~9.6 against ~67 for real US states.
+- **`geo_intensity_cv`** — per-capita media that varies across geos. Without
+  it, spend is almost a deterministic function of population (measured corr
+  +0.998), so the geo dimension carries little independent information.
+
+All three are opt-in; existing specs reproduce bit-for-bit.
+
+Two rules the skill now enforces, both learned the hard way:
+
+- **Never pass `population_scaled_controls`** to Meridian on simulated data.
+  Max R-hat 4.15 with it, 1.01 without.
+- **Err high on knots.** A 5-knot model against a true 10-knot baseline
+  converged at R-hat 1.011 and was 91% wrong on ROI. R-hat is not a
+  specification check.
+
+## Validating the install
+
+See [VALIDATION.md](VALIDATION.md) — two prompts with exact expected output,
+a pass/fail checklist, and the failure signatures that indicate a wiring
+problem rather than an unlucky random draw.
