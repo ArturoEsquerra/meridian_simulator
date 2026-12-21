@@ -225,9 +225,30 @@ total ROI = indirect (media -> brand equity -> KPI) + remaining (direct)
   "indirect_share": {"youtube": 0.55, "tv": 0.45, "meta": 0.2},
   "adstock": 0.85,
   "max_lag": 13,
-  "target_cv": 0.15
+  "media_share_of_index": 0.35
 }
 ```
+
+**Every brand channel also needs `flighting_cv` of at least 1.0.** This is not
+a nicety — it decides whether the mediated path exists in the data at all:
+
+```json
+{"name": "youtube", "true_roi": 2.2, "spend_share": 0.25,
+ "flighting_cv": 1.2, "flighting_rho": 0.85}
+```
+
+Stage 2 always fits geo intercepts and a time spline, and those absorb anything
+smooth. With always-on brand media, **geo intercepts alone absorbed 99.4% of
+the mediator's true contribution**, leaving 5.6% of its variation — not enough
+to tell the real effect from zero. Measured across 5 seeds, the recovered slope
+(truth 1.0) runs −1.16 to 6.69 at `flighting_cv = 0` and tightens to 0.62–1.38
+only at 1.0. Flighting changes identifiability only, never the causal truth.
+
+Prefer `media_share_of_index` over the older `target_cv`. `target_cv: 0.15` was
+previously the documented default here and it produces **unidentified** designs
+(free variation 12.9%, clustered t 1.50); the same spec with
+`media_share_of_index: 0.35` and flighted brand channels screens as comfortably
+identified (free variation 54.6%, clustered t 6.19).
 
 **`true_roi` becomes the channel's TOTAL ROI** when a mediator is present, and
 `indirect_share` splits it. A channel left out of `indirect_share` has no brand
@@ -260,6 +281,72 @@ when conditioned on. Nothing in model fit distinguishes them.
 
 **Full funnel requires Meridian 2.x** (`AnalyzerFullFunnel` uses `model_context`
 and `backend.function`). Single-stage work runs on 1.x or 2.x.
+
+### Always read the identifiability screen
+
+`simulate.py` now runs `screen_mediator_identifiability` automatically whenever
+a `brand_mediator` is present and prints the verdict under **IDENTIFIABILITY
+SCREENS**. It takes seconds and runs no MCMC.
+
+**If the verdict is not identified, fix the spec before handing anything over.**
+Raise `flighting_cv` on the brand channels and re-simulate. Report the verdict
+to the user either way — a two-stage model on an unidentified design returns a
+confident wrong answer with healthy-looking diagnostics, which is worse than no
+answer. Read the geo-clustered t, never the unclustered one: on placebo data the
+unclustered version cleared `|t| >= 2` in 2–4 of every 10 draws, the clustered
+one in 0–1.
+
+Detectable is not the same as accurate — one always-on design gave clustered
+`t = 3.76` with a slope of 2.38, so the verdict also requires the slope to sit
+near 1.0.
+
+## Time-varying media effects (Meridian 2.3 changepoints)
+
+Reach for `changepoints` when the user describes a channel whose **efficiency
+changed** — a creative relaunch, an algorithm change, a new agency — and wants
+to measure whether it really did.
+
+```json
+{"name": "tv", "true_roi": 2.0, "spend_share": 0.55,
+ "flighting_cv": 0.6, "flighting_rho": 0.85,
+ "changepoints": ["2025-01-06"],
+ "interval_multipliers": [1.0, 1.6]}
+```
+
+`interval_multipliers` must have exactly one more entry than `changepoints`,
+and `interval_multipliers[k] / interval_multipliers[0]` is the **coefficient
+shift** the model should recover. The coefficient is piecewise constant, shared
+across geos, and applied after adstock and Hill. `true_roi` stays the
+**whole-window** ROI, matching Meridian's own back-solve.
+
+Working example: `resources/examples/time_varying_changepoint.json`.
+
+**Hard rules for changepoints:**
+
+- **Never put a changepoint on a channel that also appears in
+  `indirect_share`.** The channel's jump and the mediator's jump happen at the
+  same date and are confounded; measured, the stage-2 shift came back at 0.589
+  against a true 1.600 — pointing the wrong way — with clean convergence
+  (R-hat 1.017) and no diagnostic flagging it. A changepoint on a channel with
+  **no** brand pathway is safe: scored against truth, 6 of 6 ROIs covered.
+- **National (single-geo) changepoints are rejected** by `validate_spec.py`.
+  Meridian raises a fatal `ModelFittingError` when a changepoint coincides with
+  a knot there, and `enable_aks=True` has been observed to *select* a colliding
+  knot. Use a geo model.
+- **Set `baseline.knots` explicitly** and keep knots off the changepoint.
+  Meridian places integer knots at `linspace(0, n_times-1, knots)`.
+- **`roi_by_interval` is not the coefficient shift.** A true shift of 1.6 gave a
+  realised ROI ratio of 1.4458 on our reference dataset. Score against the shift.
+- **The changepoint date is asserted, not estimated.** A wrong date biases the
+  estimate without widening the interval; two weeks off already broke coverage.
+  Require a real, dated event.
+
+`simulate.py` screens each changepoint channel with
+`screen_changepoint_recovery` and warns when the design cannot support the
+shift. Recovery is a property of the **design**: on one design MCMC returned
+1.112 for a true 1.600 with max R-hat 1.015 and every ROI covered. Read
+`beta_main_error_pct` first — if the channel's own coefficient is not
+identified, its shift cannot be.
 
 ## Geo realism
 

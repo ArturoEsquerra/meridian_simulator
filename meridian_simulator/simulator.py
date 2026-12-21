@@ -366,6 +366,7 @@ class MeridianSimulator:
             rng,
             seasonality_t=base["seasonality_t"],
             roi_target_override=direct_targets,
+            time_names=time_names,
         )
 
         # ---- Organic media --------------------------------------------------
@@ -399,6 +400,14 @@ class MeridianSimulator:
                 total_roi_targets,
                 cfg.n_times,
                 rng,
+                baseline_demand_gt=to_numpy(base["baseline_gt"]),
+                # media's multiplier columns follow media_cfgs + rf_cfgs,
+                # which is exactly paid_names_ordered. None when static, so
+                # the mediated path stays bit-identical without changepoints.
+                multiplier_tj=(
+                    to_numpy(media["interval_multiplier_tm"])
+                    if media.get("has_changepoints") else None
+                ),
             )
 
         # ---- KPI assembly ---------------------------------------------------
@@ -432,14 +441,26 @@ class MeridianSimulator:
 
         n_total_paid = cfg.n_media_channels + cfg.n_rf_channels
         if n_total_paid > 0:
-            beta_all = np.concatenate(
-                [media["beta_gm"], media["beta_grf"]], axis=-1
-            )
-            kpi_per_cap = kpi_per_cap + np.einsum(
-                "gtm,gm->gt",
-                media["all_media_transformed"],
-                beta_all,
-            )
+            if media.get("has_changepoints"):
+                # Time-varying media effects: the coefficient multiplies the
+                # ALREADY adstocked-and-saturated media, matching Meridian
+                # 2.3's `time_varying_coefficients`. Kept as a separate branch
+                # so the static einsum below is untouched and the golden
+                # masters stay bit-identical.
+                kpi_per_cap = kpi_per_cap + np.einsum(
+                    "gtm,gtm->gt",
+                    media["all_media_transformed"],
+                    media["beta_gtm"],
+                )
+            else:
+                beta_all = np.concatenate(
+                    [media["beta_gm"], media["beta_grf"]], axis=-1
+                )
+                kpi_per_cap = kpi_per_cap + np.einsum(
+                    "gtm,gm->gt",
+                    media["all_media_transformed"],
+                    beta_all,
+                )
 
         n_total_organic = cfg.n_organic_media_channels + cfg.n_organic_rf_channels
         if n_total_organic > 0:
@@ -504,9 +525,13 @@ class MeridianSimulator:
             beta_all_np = to_numpy(
                 np.concatenate([media["beta_gm"], media["beta_grf"]], axis=-1)
             )  # (n_geos, n_paid)
+            _beta_for_contrib = (
+                to_numpy(media["beta_gtm"]) if media.get("has_changepoints")
+                else beta_all_np[:, np.newaxis, :]
+            )
             contribution_gtm = (
                 to_numpy(media["all_media_transformed"])
-                * beta_all_np[:, np.newaxis, :]
+                * _beta_for_contrib
                 * to_numpy(population_g)[:, np.newaxis, np.newaxis]
             )  # (n_geos, n_times, n_paid) in KPI units
             exp_sim = simulate_experiments(
@@ -576,6 +601,30 @@ class MeridianSimulator:
             # ROI (raw scale, ground truth)
             "roi_m": to_numpy(media["roi_m"]),
             "roi_rf": to_numpy(media["roi_rf"]),
+            # Time-varying media effects (Meridian 2.3 changepoints).
+            # `roi_m` / `roi_rf` above remain WHOLE-WINDOW ROI, which is the
+            # same thing Meridian's treatment prior applies to, so they mean
+            # the same with or without changepoints.
+            #
+            # `coefficient_shift` is the quantity to score a recovery test
+            # against: Meridian's docs define its diagnostic as
+            # exp(zeta * (varphi[k] - varphi[0])), and these are exactly those
+            # ratios. Channels in paid order, media then R&F; None for a
+            # channel with no changepoints.
+            "changepoints": {
+                "has_changepoints": bool(media.get("has_changepoints", False)),
+                "channel_names": list(channel_names) + list(rf_channel_names),
+                "interval_starts": media.get("interval_starts"),
+                "coefficient_shift": media.get("coefficient_shift"),
+                "roi_by_interval": media.get("roi_by_interval"),
+                "interval_multiplier_tm": to_numpy(
+                    media["interval_multiplier_tm"]
+                ) if media.get("interval_multiplier_tm") is not None else None,
+                "beta_gtm": (
+                    to_numpy(media["beta_gtm"]) / kpi_std
+                    if media.get("beta_gtm") is not None else None
+                ),
+            },
             # Organic media
             "beta_om": to_numpy(organic["beta_om"]) - np.log(kpi_std) if cfg.n_organic_media_channels > 0 else np.array([]),
             "eta_om": to_numpy(organic["eta_om"]),
@@ -629,6 +678,34 @@ class MeridianSimulator:
                 "index_scale": mediator["index_scale"],
                 "index_scale_requested": cfg.mediator.index_scale,
                 "target_cv": cfg.mediator.target_cv,
+                "media_share_of_index_requested": (
+                    cfg.mediator.media_share_of_index
+                ),
+                # Realised share of the emitted index LEVEL that is
+                # media-driven. >= 1 implies a negative non-media baseline and
+                # an indirect effect a two-stage model cannot recover.
+                "media_share_of_index": mediator["media_share_of_index"],
+                # Observed-index contamination: what was requested, and the
+                # within-geo variance share each source actually carries.
+                # None of it touches `contribution_gt` or any ROI.
+                "kpi_lag": mediator["kpi_lag"],
+                "quality": mediator["quality"],
+                "demand_contamination": mediator["demand_contamination"],
+                "performance_media_contamination": mediator[
+                    "performance_media_contamination"
+                ],
+                "measurement_noise": mediator["measurement_noise"],
+                "contamination_variance_share": mediator[
+                    "contamination_variance_share"
+                ],
+                "contamination_gt": mediator["contamination_gt"],
+                "demand_contamination_gt": mediator["demand_contamination_gt"],
+                "baseline_dynamics_cv": mediator["baseline_dynamics_cv"],
+                "baseline_dynamics_variance_share": mediator[
+                    "baseline_dynamics_variance_share"
+                ],
+                "baseline_seasonal_share": cfg.mediator.baseline_seasonal_share,
+                "baseline_ar_rho": cfg.mediator.baseline_ar_rho,
                 "level_offset": mediator["level_offset"],
                 "warmup_periods": mediator["warmup_periods"],
                 "noise_pct": cfg.mediator.noise_pct,
@@ -641,6 +718,12 @@ class MeridianSimulator:
                     mediator["mediator_coefficient"] / kpi_std
                 ),
                 "theta": mediator["theta"],
+                # Per-period multiplier applied to the brand -> mediator
+                # coefficient, None when no brand channel has a changepoint.
+                # theta is solved against the SHIFTED path, so the product
+                # theta_j * multiplier_tj[t, j] is the stage-1 coefficient at
+                # period t and the whole-window indirect ROI still binds.
+                "multiplier_tj": mediator["multiplier_tj"],
                 "channel_names": list(paid_names_ordered),
                 "indirect_share_requested": mediator["indirect_share"],
                 "series_gt": to_numpy(mediator["mediator_gt"]),

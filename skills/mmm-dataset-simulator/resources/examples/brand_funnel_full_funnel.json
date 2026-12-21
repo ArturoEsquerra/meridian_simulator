@@ -13,11 +13,12 @@
   "channels": [
     {"name": "Google Search", "true_roi": 3.0, "spend_share": 0.22, "unit": "clicks"},
     {"name": "Meta", "true_roi": 1.8, "spend_share": 0.23,
-     "geo_intensity_cv": 0.30},
+     "geo_intensity_cv": 0.30, "flighting_cv": 1.0, "flighting_rho": 0.85},
     {"name": "YouTube", "true_roi": 2.2, "spend_share": 0.30,
-     "geo_intensity_cv": 0.35, "geo_intensity_pop_corr": 0.40},
+     "geo_intensity_cv": 0.35, "geo_intensity_pop_corr": 0.40,
+     "flighting_cv": 1.0, "flighting_rho": 0.85},
     {"name": "TV", "true_roi": 0.9, "spend_share": 0.25,
-     "geo_intensity_cv": 0.25}
+     "geo_intensity_cv": 0.25, "flighting_cv": 1.0, "flighting_rho": 0.85}
   ],
   "controls": [{"name": "generic_gqv", "ar1": 0.85}],
   "endogenous_distractors": [
@@ -29,7 +30,7 @@
     "adstock": 0.85,
     "max_lag": 13,
     "base": 100.0,
-    "target_cv": 0.15
+    "media_share_of_index": 0.35
   },
   "baseline": {"knots": 24}
 }

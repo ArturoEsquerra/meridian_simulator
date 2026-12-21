@@ -47,6 +47,53 @@ class MediaChannelConfig:
             seasonal wave (media planners buying INTO high season), creating
             realistic media–seasonality confounding that tests whether an
             analyst's knot/control choices can separate media from demand.
+        flighting_cv: Persistent geo x time variation in this channel's
+            activity, as a coefficient of variation. 0.0 (default) leaves the
+            channel always-on apart from white ``impression_std`` noise.
+            Positive values draw an AR(1) burst pattern that differs by market,
+            which -- unlike white noise -- SURVIVES ADSTOCK and so puts real
+            within-geo variation into the channel's adstocked contribution.
+            This matters most for a mediator's brand channels: with always-on
+            media the mediator's causal contribution is nearly flat within geo,
+            so geo intercepts absorb it (measured: 99.4% absorbed by geo
+            intercepts alone) and a two-stage model cannot identify the
+            mediated path. Multipliers are normalised to mean 1, so total
+            volume and the spend calibration are unchanged. Typical real brand
+            flighting is 0.3-0.8.
+        flighting_rho: AR(1) persistence of the flighting pattern, default
+            0.85, giving bursts that last several weeks rather than white
+            noise. Only used when ``flighting_cv > 0``.
+        changepoints: Time periods at which this channel's media effect
+            CHANGES, mirroring Meridian 2.3's ``ModelSpec(changepoints=...)``.
+            Either integer period indices or ``"YYYY-MM-DD"`` date strings
+            matching the simulation's own time coordinates. Each entry starts a
+            new interval; index 0 is implicit and must NOT be listed, exactly as
+            Meridian requires. ``None`` (default) means a static coefficient --
+            what every pre-2.3 simulation had.
+
+            Meridian models this as a piecewise-constant step function, not a
+            random walk or a spline: the coefficient is
+            ``beta_gt = beta_g * exp(zeta * varphi_k)`` for the interval ``k``
+            containing ``t`` (log-normal effects), with ``varphi_k`` standard
+            normal and SHARED ACROSS GEOS. A changepoint therefore shifts every
+            geo's coefficient by the same proportion. This simulator takes that
+            proportion directly, via ``interval_multipliers``, because a
+            validation simulator needs an exact truth rather than a draw.
+        interval_multipliers: The TRUE multiplicative effect of each interval,
+            length ``len(changepoints) + 1``. ``[1.0, 1.6]`` means the channel
+            became 60% more effective after its single changepoint. This equals
+            ``exp(zeta * varphi_k)`` in Meridian's parameterisation, so
+            ``interval_multipliers[k] / interval_multipliers[0]`` is exactly the
+            "coefficient shift" its docs tell you to read off the posterior --
+            the quantity a recovery test should be scored against.
+            Required when ``changepoints`` is set.
+
+            ``target_roi`` keeps its meaning: the WHOLE-WINDOW ROI. The
+            coefficient is back-solved against multiplier-weighted media so the
+            total incremental outcome still hits the target, which is what
+            Meridian's ``_calculate_time_varying_beta_x`` does for an ROI prior
+            on a changepoint channel. Realised ROI then differs per interval and
+            is reported as ``roi_by_interval``.
             geo_intensity_cv: Cross-geo variation in this channel's media
             intensity (spend and impressions PER CAPITA), as a coefficient of
             variation. **Default 0.0, which is an exact no-op** -- it consumes
@@ -93,8 +140,12 @@ class MediaChannelConfig:
     impression_mean_time: float = 0.8
     impression_std: float = 0.5
     seasonal_flighting: float = 0.0
+    flighting_cv: float = 0.0
+    flighting_rho: float = 0.85
     geo_intensity_cv: float = 0.0
     geo_intensity_pop_corr: float = 0.0
+    changepoints: Optional[list] = None
+    interval_multipliers: Optional[list] = None
 
 
 @dataclasses.dataclass
@@ -117,6 +168,53 @@ class RFChannelConfig:
         impression_mean_channel: Channel-level impression mean.
         impression_mean_time: Time-level impression mean.
         impression_std: Geo-time idiosyncratic impression std.
+        flighting_cv: Persistent geo x time variation in this channel's
+            activity, as a coefficient of variation. 0.0 (default) leaves the
+            channel always-on apart from white ``impression_std`` noise.
+            Positive values draw an AR(1) burst pattern that differs by market,
+            which -- unlike white noise -- SURVIVES ADSTOCK and so puts real
+            within-geo variation into the channel's adstocked contribution.
+            This matters most for a mediator's brand channels: with always-on
+            media the mediator's causal contribution is nearly flat within geo,
+            so geo intercepts absorb it (measured: 99.4% absorbed by geo
+            intercepts alone) and a two-stage model cannot identify the
+            mediated path. Multipliers are normalised to mean 1, so total
+            volume and the spend calibration are unchanged. Typical real brand
+            flighting is 0.3-0.8.
+        flighting_rho: AR(1) persistence of the flighting pattern, default
+            0.85, giving bursts that last several weeks rather than white
+            noise. Only used when ``flighting_cv > 0``.
+        changepoints: Time periods at which this channel's media effect
+            CHANGES, mirroring Meridian 2.3's ``ModelSpec(changepoints=...)``.
+            Either integer period indices or ``"YYYY-MM-DD"`` date strings
+            matching the simulation's own time coordinates. Each entry starts a
+            new interval; index 0 is implicit and must NOT be listed, exactly as
+            Meridian requires. ``None`` (default) means a static coefficient --
+            what every pre-2.3 simulation had.
+
+            Meridian models this as a piecewise-constant step function, not a
+            random walk or a spline: the coefficient is
+            ``beta_gt = beta_g * exp(zeta * varphi_k)`` for the interval ``k``
+            containing ``t`` (log-normal effects), with ``varphi_k`` standard
+            normal and SHARED ACROSS GEOS. A changepoint therefore shifts every
+            geo's coefficient by the same proportion. This simulator takes that
+            proportion directly, via ``interval_multipliers``, because a
+            validation simulator needs an exact truth rather than a draw.
+        interval_multipliers: The TRUE multiplicative effect of each interval,
+            length ``len(changepoints) + 1``. ``[1.0, 1.6]`` means the channel
+            became 60% more effective after its single changepoint. This equals
+            ``exp(zeta * varphi_k)`` in Meridian's parameterisation, so
+            ``interval_multipliers[k] / interval_multipliers[0]`` is exactly the
+            "coefficient shift" its docs tell you to read off the posterior --
+            the quantity a recovery test should be scored against.
+            Required when ``changepoints`` is set.
+
+            ``target_roi`` keeps its meaning: the WHOLE-WINDOW ROI. The
+            coefficient is back-solved against multiplier-weighted media so the
+            total incremental outcome still hits the target, which is what
+            Meridian's ``_calculate_time_varying_beta_x`` does for an ROI prior
+            on a changepoint channel. Realised ROI then differs per interval and
+            is reported as ``roi_by_interval``.
             geo_intensity_cv: Cross-geo variation in this channel's media
             intensity (spend and impressions PER CAPITA), as a coefficient of
             variation. **Default 0.0, which is an exact no-op** -- it consumes
@@ -163,8 +261,12 @@ class RFChannelConfig:
     impression_mean_time: float = 0.8
     impression_std: float = 0.5
     seasonal_flighting: float = 0.0
+    flighting_cv: float = 0.0
+    flighting_rho: float = 0.85
     geo_intensity_cv: float = 0.0
     geo_intensity_pop_corr: float = 0.0
+    changepoints: Optional[list] = None
+    interval_multipliers: Optional[list] = None
 
 
 @dataclasses.dataclass
@@ -616,6 +718,36 @@ class MediatorConfig:
         index_scale: Multiplier on the media-driven part of the series. Changes
             the units the mediator is reported in without altering the causal
             decomposition, because the KPI coefficient absorbs it exactly.
+        media_share_of_index: Optional share of the emitted index's LEVEL that
+            is media-driven, in (0, 1). When set, ``index_scale`` is solved as
+            ``share * base / mean(signal)`` and both ``index_scale`` and
+            ``target_cv`` are ignored.
+
+            Prefer this to ``target_cv`` when the indirect effect has to be
+            RECOVERABLE. The two knobs are linked by an identity that does not
+            involve ``base``::
+
+                media_share = target_cv / CV(signal)
+
+            so asking for a realistic-looking index (``target_cv`` 0.15-0.25)
+            while the media-driven signal is smooth (``CV(signal)`` ~ 0.13)
+            forces a share above 1 -- a negative non-media baseline, meaning
+            media drives more than the entire index. The emitted series still
+            looks plausible, so nothing downstream complains, but stage 1 is
+            then asked to attribute more than the whole index to media and the
+            two-stage indirect effect collapses. A warning is raised whenever
+            the resolved share reaches 1.0, and the realised value is recorded
+            in ground truth as ``mediator["media_share_of_index"]``.
+
+            CORRECTED December 2026: an earlier version of this docstring said
+            a share of 1.42 "recovered 4.3% of the true indirect effect against
+            92-98% for a coherent design". That comparison was confounded --
+            both arms were also always-on. Holding the design fixed and
+            changing ONLY the share leaves ``roi_total``, ``roi_indirect``,
+            ``roi_remaining`` and ``mediator_contribution_gt`` bit-identical,
+            because the share rescales the emitted index and the mediator's KPI
+            coefficient inversely. An incoherent share is an interpretability
+            defect; it is not what breaks recovery. Flighting is.
         target_cv: Optional target coefficient of variation for the emitted
             series, measured on the POST-WARM-UP window (see the note on
             adstock warm-up below). When set, ``index_scale`` is SOLVED so the series has this
@@ -627,6 +759,109 @@ class MediatorConfig:
             0.10-0.25. Because the KPI coefficient absorbs the scale exactly,
             this changes only how the series is reported, never the ROI
             decomposition.
+        baseline_dynamics_cv: Relative size of the mediator's NON-MEDIA
+            dynamics, as a coefficient of variation of ``base``. Default 0.0
+            reproduces the original behaviour, where the emitted index is a
+            deterministic function of adstocked brand media plus a constant.
+            Real branded-search volume is not like that: it carries
+            seasonality, category demand and competitive shocks that no media
+            plan explains.
+
+            CORRECTED December 2026: this docstring previously claimed these
+            dynamics "are what IDENTIFIES the mediator's coefficient". They are
+            not, and the claim was tested and refuted. Dynamics enter the
+            EMITTED series while the causal contribution is unchanged by
+            construction, so they add variation to the wrong term. Measured at
+            ``baseline_dynamics_cv=0.08``: indirect recovery moved 1.7->3.7%
+            (not fixed) while stage 1's channel attribution error roughly
+            DOUBLED. Use this for realism only. What identifies the mediator is
+            within-geo variation in its CAUSAL CONTRIBUTION, supplied by
+            ``MediaChannelConfig.flighting_cv``. These dynamics
+            enter the EMITTED series only; the recorded causal decomposition is
+            computed from the media-driven signal alone, so the ROI ground
+            truth is unchanged. A value of 0.03-0.08 is a reasonable starting
+            point alongside a ``media_share_of_index`` around 0.3-0.4.
+        baseline_seasonal_share: Fraction of the non-media dynamics' VARIANCE
+            carried by a shared annual seasonal cycle, the remainder by
+            geo-specific AR(1) shocks. Default 0.5. Only used when
+            ``baseline_dynamics_cv > 0``.
+        baseline_ar_rho: AR(1) persistence of the geo-specific part of the
+            non-media dynamics. Default 0.7, which gives shocks that decay over
+            a few weeks rather than white noise. Only used when
+            ``baseline_dynamics_cv > 0``.
+        quality: Convenience dial in [0, 1] for overall mediator quality,
+            where 1.0 is a pristine index and 0.0 is a heavily contaminated one
+            of the kind a raw branded-GQV export actually looks like. When set,
+            it fills in any of the three contamination terms below that were
+            left at their defaults::
+
+                demand_contamination             = (1 - quality) * 2.0
+                performance_media_contamination  = (1 - quality) * 1.0
+                measurement_noise                = (1 - quality) * 0.5
+
+            An explicitly set term always wins over the dial. ``None`` (the
+            default) leaves every term at 0.0, i.e. a pristine mediator.
+
+            The three terms are deliberately NOT interchangeable. They are
+            three different causal structures that happen to look alike in a
+            plot, and they bias a two-stage model in three different
+            directions. This is the whole reason "the GQV is noisy" is too
+            vague a statement to act on.
+        demand_contamination: Size of the DEMAND-DRIVEN component of the
+            emitted index, as a multiple of the brand signal's within-geo
+            standard deviation. This is the "amazon login" term: navigational,
+            support and jobs queries that the standard branded-GQV algorithm
+            counts as brand interest, but which are really a function of how
+            many customers you already have. It is driven by the KPI's own
+            baseline demand.
+
+            This is the DANGEROUS one. It opens a backdoor: the observed
+            mediator moves with baseline demand, and so does the KPI, for
+            reasons that have nothing to do with brand equity. Stage 2 reads
+            that shared movement as a mediated effect, so the indirect path is
+            biased UPWARD -- the model reports brand building that did not
+            happen. Cleaning it out is the single highest-value thing a
+            semantic GQV project can do.
+        performance_media_contamination: Size of the component driven by paid
+            channels that have NO indirect path (``indirect_share`` 0 or
+            absent), as a multiple of the brand signal's within-geo standard
+            deviation. Real mechanism: performance and brand-search ads
+            generate branded queries directly, without moving brand equity.
+
+            This breaks the exclusion structure the two-stage model assumes.
+            Stage 1 regresses the index on brand media and credits brand
+            channels for movement that performance media actually caused, so
+            the upper funnel is over-credited and the same spend is counted
+            twice.
+        measurement_noise: Size of an independent, serially uncorrelated noise
+            component, as a multiple of the brand signal's within-geo standard
+            deviation. Query volume is indexed and sampled, so some of this is
+            unavoidable.
+
+            This is the BENIGN one, and the one people worry about most. It is
+            classical measurement error: it attenuates the stage-2 coefficient
+            toward zero by a predictable factor and widens intervals, but it
+            does not invent an effect that is not there. A mediator can be
+            visibly noisy and still be perfectly usable.
+        kpi_lag: Periods by which the mediator's effect on the KPI LAGS the
+            index a modeller observes. Default 0 keeps the historical
+            behaviour, where the contribution is contemporaneous.
+
+            Real brand equity builds before sales follow, so a genuine
+            mediator should LEAD the KPI. That lead is also the most useful
+            observable test for whether a candidate index is a mediator at
+            all: an index whose peak correlation with the KPI sits at lag 0 or
+            behind it is probably tracking current demand (navigational and
+            support queries) rather than brand equity. Set this to make a
+            simulated mediator exhibit a real lead, which is what
+            :func:`~meridian_simulator.mediator_quality.diagnose_mediator`
+            tests for. 2-6 weeks is a reasonable range.
+
+            The ROI decomposition stays exact: the mediator's coefficient is
+            solved against the SHIFTED path, so `roi_indirect` still means
+            what it says. Note that a two-stage model fitted without the lag
+            will under-recover the mediated effect, which is a real modelling
+            hazard this lets you study rather than a simulator artifact.
         noise_pct: Multiplicative observation noise on the mediator,
             ``mediator *= (1 + N(0, noise_pct))``. Noise enters the *measured*
             series only; the recorded ground-truth decomposition is computed
@@ -658,7 +893,16 @@ class MediatorConfig:
     max_lag: int = 13
     base: float = 100.0
     index_scale: float = 1.0
+    media_share_of_index: Optional[float] = None
     target_cv: Optional[float] = 0.15
+    kpi_lag: int = 0
+    quality: Optional[float] = None
+    demand_contamination: float = 0.0
+    performance_media_contamination: float = 0.0
+    measurement_noise: float = 0.0
+    baseline_dynamics_cv: float = 0.0
+    baseline_seasonal_share: float = 0.5
+    baseline_ar_rho: float = 0.7
     noise_pct: float = 0.0
     include_in_output: bool = True
 
@@ -672,10 +916,35 @@ class MediatorConfig:
             raise ValueError(
                 f"MediatorConfig '{self.name}': max_lag must be >= 0."
             )
+        if self.kpi_lag < 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': kpi_lag must be >= 0."
+            )
         if self.noise_pct < 0:
             raise ValueError(
                 f"MediatorConfig '{self.name}': noise_pct must be >= 0."
             )
+        if self.quality is not None and not 0.0 <= self.quality <= 1.0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': quality must be in [0, 1] or "
+                f"None, got {self.quality}."
+            )
+        for _f in ("demand_contamination",
+                   "performance_media_contamination", "measurement_noise"):
+            if getattr(self, _f) < 0:
+                raise ValueError(
+                    f"MediatorConfig '{self.name}': {_f} must be >= 0."
+                )
+        # The dial fills only the terms the caller left alone, so an explicit
+        # setting always wins. Applied here rather than at build time so that
+        # the resolved values are visible on the config object itself.
+        if self.quality is not None:
+            _slack = 1.0 - float(self.quality)
+            for _f, _k in (("demand_contamination", 2.0),
+                           ("performance_media_contamination", 1.0),
+                           ("measurement_noise", 0.5)):
+                if getattr(self, _f) == 0.0:
+                    object.__setattr__(self, _f, _slack * _k)
         if self.index_scale <= 0:
             raise ValueError(
                 f"MediatorConfig '{self.name}': index_scale must be > 0."
@@ -685,6 +954,34 @@ class MediatorConfig:
                 f"MediatorConfig '{self.name}': target_cv must be > 0 or None, "
                 f"got {self.target_cv}."
             )
+        if self.baseline_dynamics_cv < 0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': baseline_dynamics_cv must be "
+                f">= 0, got {self.baseline_dynamics_cv}."
+            )
+        if not 0.0 <= self.baseline_seasonal_share <= 1.0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': baseline_seasonal_share must "
+                f"be in [0, 1], got {self.baseline_seasonal_share}."
+            )
+        if not -1.0 < self.baseline_ar_rho < 1.0:
+            raise ValueError(
+                f"MediatorConfig '{self.name}': baseline_ar_rho must be in "
+                f"(-1, 1), got {self.baseline_ar_rho}."
+            )
+        if self.media_share_of_index is not None:
+            if not 0.0 < self.media_share_of_index < 1.0:
+                raise ValueError(
+                    f"MediatorConfig '{self.name}': media_share_of_index must "
+                    f"be in (0, 1), got {self.media_share_of_index}. At or "
+                    f"above 1.0 the non-media baseline of the index goes "
+                    f"negative and the indirect effect is not recoverable."
+                )
+            if self.base <= 0:
+                raise ValueError(
+                    f"MediatorConfig '{self.name}': media_share_of_index "
+                    f"needs a positive base, got base={self.base}."
+                )
         if self.target_cv is not None and self.base <= 0:
             raise ValueError(
                 f"MediatorConfig '{self.name}': target_cv needs a positive "
@@ -901,6 +1198,16 @@ class SimulationConfig:
                 raise ValueError(
                     f"Channel '{mc.name}': seasonal_flighting must be in "
                     f"[0, 1], got {mc.seasonal_flighting}."
+                )
+            if getattr(mc, "flighting_cv", 0.0) < 0:
+                raise ValueError(
+                    f"Channel '{mc.name}': flighting_cv must be >= 0, got "
+                    f"{mc.flighting_cv}."
+                )
+            if not 0.0 <= getattr(mc, "flighting_rho", 0.85) < 1.0:
+                raise ValueError(
+                    f"Channel '{mc.name}': flighting_rho must be in [0, 1), "
+                    f"got {mc.flighting_rho}."
                 )
 
     @property

@@ -12,6 +12,26 @@ total ROI = indirect ROI   (media -> brand equity -> KPI)
 `MediatorConfig` simulates a dataset where that split is **known exactly**, so
 an estimator can be checked against it.
 
+> ### Read this before designing a full-funnel dataset
+>
+> The mediated path is **identifiable only by design**, and the failure is
+> silent. On an always-on brand-media design, geo intercepts absorbed **99.4%**
+> of the mediator's causal contribution, and the indirect effect came back at a
+> few percent of truth while every diagnostic passed (R-hat 1.0, stage 1
+> attribution good, lower-funnel ROIs covered).
+>
+> Screen your design in seconds before fitting anything:
+>
+> ```python
+> from meridian_simulator import screen_mediator_identifiability
+> print(screen_mediator_identifiability(result))
+> ```
+>
+> The fix is `flighting_cv` on the brand channels. See
+> **[Two-stage identifiability](two-stage-identifiability.md)** for the full
+> study, the seven hypotheses we tested and rejected, and the honest account of
+> what flighting does *not* fix.
+
 ## Why this is worth simulating
 
 Two reasons, both unusual.

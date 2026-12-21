@@ -170,6 +170,9 @@ Contestants receive `result.geo_df` (traps included, promo flags absent). You ke
 | [Advanced Features](docs/advanced-features.md) | Traps, promo modes (`baseline_only`, negative shocks), flighting, noise — with the math |
 | [Ground Truth Reference](docs/ground-truth-reference.md) | Every key in `result.ground_truth` |
 | [Full-Funnel Modelling](docs/full-funnel.md) | Brand-equity mediator, the two-stage recipe, exact indirect/remaining ROI, and the traps that break it |
+| [Two-Stage Identifiability](docs/two-stage-identifiability.md) | Why two-stage models silently lose the mediated path, the seconds-long design screen, the five criteria a mediator must satisfy, and what flighting fixes |
+| [Time-Varying Media Effects](docs/time-varying-media-effects.md) | Meridian 2.3 changepoints: the math as verified against 2.3.0 source, how to simulate a known coefficient shift, and the three subtleties that make a recovered number mean less than it looks |
+| [Mediator Checklist](docs/mediator-checklist.md) | Choosing a brand mediator: the five criteria with their failure directions, the flighting thresholds, the attenuation ladder, and a practical query-inclusion test for cleaning GQV |
 | [Population & Geo Heterogeneity](docs/population.md) | Skewed populations, cross-geo media intensity, and why not to population-scale index controls |
 | [examples/](examples/) | Runnable scripts: quickstart, competition dataset, traps & realism study |
 | [CHANGELOG](CHANGELOG.md) | Version history and compatibility notes |
@@ -190,5 +193,14 @@ Internal analytical tooling. If this simulator informs published MMM research, c
 
 ## API Reference
 
-- [**Walkthrough notebook**](Meridian_Simulator_Walkthrough.ipynb) — guided tour of every feature, simulate → fit → validate in ~2 min
 - [API Reference](docs/api-reference.md) — every class, field, and function, Meridian-style
+
+## Notebooks
+
+| Notebook | What it does |
+|---|---|
+| **[Meridian_Simulator_Walkthrough](Meridian_Simulator_Walkthrough.ipynb)** | **Start here.** A complete tour in three parts — one-stage, two-stage, and time-varying — each one simulating a known answer, fitting it with Meridian, and scoring the recovery |
+| [Full_Funnel_Validation](Full_Funnel_Validation.ipynb) | Validates Meridian's two-stage decomposition against known ground truth |
+| [Full_Funnel_Identifiability](Full_Funnel_Identifiability.ipynb) | When the mediated path is recoverable, and a 10-second screen that tells you before you run MCMC |
+| [Brand_GQV_Quality_FullFunnel](Brand_GQV_Quality_FullFunnel.ipynb) | How mediator quality changes what a two-stage model recovers |
+| [Time_Varying_Media_Effects](Time_Varying_Media_Effects.ipynb) | Meridian 2.3 changepoints: the math, a known-shift dataset, recovery scoring, and a placebo |

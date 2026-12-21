@@ -15,6 +15,8 @@ The claims these defend:
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -26,6 +28,7 @@ from meridian_simulator import (
     ContextVariableConfig,
 )
 from meridian_simulator.config import MediatorConfig, EndogenousVariableConfig
+from tests.golden_scenarios import SCENARIOS
 
 
 def build(**mediator_kwargs):
@@ -296,3 +299,319 @@ def test_reproducible_with_mediator():
     np.testing.assert_array_equal(
         a.ground_truth["roi_total"], b.ground_truth["roi_total"]
     )
+
+
+class TestMediaShareOfIndex:
+    """The emitted index's media-driven share must be coherent.
+
+    `index_scale` solved from `target_cv` leaves the media share as a derived
+    quantity obeying `share = target_cv / CV(signal)`, which does not involve
+    `base`. A smooth signal plus a realistic-looking `target_cv` drives the
+    share above 1, i.e. a negative non-media baseline -- the emitted series
+    still looks plausible, but stage 1 is asked to attribute more than the
+    whole index to media and the two-stage indirect effect collapses.
+    """
+
+    def _cfg(self, **med_kw):
+        import dataclasses
+        from tests.golden_scenarios import SCENARIOS
+        cfg = SCENARIOS["full_funnel"]()
+        return dataclasses.replace(
+            cfg, mediator=dataclasses.replace(cfg.mediator, **med_kw)
+        )
+
+    def test_media_share_is_recorded_in_ground_truth(self):
+        from meridian_simulator import MeridianSimulator
+        res = MeridianSimulator(self._cfg()).run()
+        assert "media_share_of_index" in res.ground_truth["mediator"]
+
+    def test_target_cv_can_imply_an_impossible_share_and_warns(self):
+        import warnings
+        from meridian_simulator import MeridianSimulator
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = MeridianSimulator(self._cfg(target_cv=0.15)).run()
+        share = res.ground_truth["mediator"]["media_share_of_index"]
+        assert share > 1.0, share
+        assert any("media drives" in str(x.message) for x in w)
+
+    def test_media_share_of_index_is_realised_exactly(self):
+        from meridian_simulator import MeridianSimulator
+        for want in (0.2, 0.4, 0.6):
+            res = MeridianSimulator(
+                self._cfg(media_share_of_index=want, target_cv=None)
+            ).run()
+            got = res.ground_truth["mediator"]["media_share_of_index"]
+            assert abs(got - want) < 1e-9, (want, got)
+
+    def test_coherent_share_does_not_warn(self):
+        import warnings
+        from meridian_simulator import MeridianSimulator
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            MeridianSimulator(
+                self._cfg(media_share_of_index=0.4, target_cv=None)
+            ).run()
+        assert not [x for x in w if "media drives" in str(x.message)]
+
+    def test_share_identity_holds(self):
+        """share == target_cv / CV(signal), independent of base."""
+        import numpy as np
+        from meridian_simulator import MeridianSimulator
+        res = MeridianSimulator(self._cfg(target_cv=0.15)).run()
+        g = res.ground_truth["mediator"]
+        sig = np.asarray(g["contribution_gt"])
+        wp = int(g["warmup_periods"])
+        steady = sig[:, wp:] if wp > 0 else sig
+        cv_signal = float(steady.std() / steady.mean())
+        assert abs(g["media_share_of_index"] - 0.15 / cv_signal) < 1e-6
+
+    def test_share_does_not_depend_on_base(self):
+        from meridian_simulator import MeridianSimulator
+        a = MeridianSimulator(self._cfg(target_cv=0.15, base=100.0)).run()
+        b = MeridianSimulator(self._cfg(target_cv=0.15, base=500.0)).run()
+        assert abs(a.ground_truth["mediator"]["media_share_of_index"]
+                   - b.ground_truth["mediator"]["media_share_of_index"]) < 1e-9
+
+
+class TestBaselineDynamics:
+    """Non-media dynamics in the mediator's emitted series.
+
+    The contract that matters: these dynamics change the OBSERVABLE series
+    only. They must leave the causal decomposition -- and therefore every ROI
+    ground truth -- bit-identical, because they add variation a model can use,
+    not effect it must attribute.
+    """
+
+    @staticmethod
+    def _run(**med_kw):
+        base = SCENARIOS["full_funnel"]()
+        cfg = dataclasses.replace(
+            base,
+            mediator=dataclasses.replace(
+                base.mediator,
+                target_cv=None,
+                media_share_of_index=0.35,
+                **med_kw,
+            ),
+        )
+        return MeridianSimulator(cfg).run()
+
+    def test_default_is_off(self):
+        gt = self._run().ground_truth["mediator"]
+        assert gt["baseline_dynamics_cv"] == 0.0
+        assert gt["baseline_dynamics_variance_share"] == 0.0
+
+    def test_roi_ground_truth_is_unchanged(self):
+        """The decisive invariant: dynamics are observable-only."""
+        off = self._run().ground_truth
+        on = self._run(baseline_dynamics_cv=0.08).ground_truth
+        np.testing.assert_allclose(on["roi_total"], off["roi_total"], rtol=0)
+        np.testing.assert_allclose(
+            on["roi_indirect"], off["roi_indirect"], rtol=0
+        )
+        np.testing.assert_allclose(
+            on["mediator"]["theta"], off["mediator"]["theta"], rtol=0
+        )
+        assert (
+            on["mediator"]["media_share_of_index"]
+            == off["mediator"]["media_share_of_index"]
+        )
+
+    def test_dynamics_add_within_geo_variation(self):
+        """What identifies a stage-2 coefficient is within-geo movement."""
+        def _within_sd(res):
+            df = res.geo_df
+            col = res.config.mediator.name
+            return float(
+                (df[col] - df.groupby("geo")[col].transform("mean")).std()
+            )
+
+        sd_off = _within_sd(self._run())
+        sd_on = _within_sd(self._run(baseline_dynamics_cv=0.08))
+        assert sd_on > 2.0 * sd_off
+
+    def test_variance_share_rises_monotonically(self):
+        shares = [
+            self._run(baseline_dynamics_cv=c).ground_truth["mediator"][
+                "baseline_dynamics_variance_share"
+            ]
+            for c in (0.0, 0.03, 0.08)
+        ]
+        assert shares[0] < shares[1] < shares[2]
+        assert 0.0 <= shares[-1] <= 1.0
+
+    def test_realised_cv_tracks_the_request(self):
+        """Dynamics are the knob that lets a realistic index CV coexist with a
+        sub-100% media share, which target_cv alone could not deliver."""
+        res = self._run(baseline_dynamics_cv=0.10)
+        col = res.config.mediator.name
+        v = res.geo_df[col]
+        assert 0.06 < v.std() / v.mean() < 0.16
+        assert res.ground_truth["mediator"]["media_share_of_index"] < 1.0
+
+    def test_mediator_stays_positive(self):
+        res = self._run(baseline_dynamics_cv=0.10)
+        assert res.geo_df[res.config.mediator.name].min() > 0
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"baseline_dynamics_cv": -0.01},
+            {"baseline_seasonal_share": 1.5},
+            {"baseline_seasonal_share": -0.1},
+            {"baseline_ar_rho": 1.0},
+            {"baseline_ar_rho": -1.0},
+        ],
+    )
+    def test_invalid_settings_are_rejected(self, kw):
+        with pytest.raises(ValueError):
+            MediatorConfig(name="m", indirect_share={"youtube": 0.4}, **kw)
+
+    def test_seasonal_share_shifts_the_mix_not_the_size(self):
+        """seasonal_share re-allocates the dynamics' variance between a shared
+        annual cycle and geo-specific shocks; it must not change their size."""
+        a = self._run(baseline_dynamics_cv=0.08, baseline_seasonal_share=0.0)
+        b = self._run(baseline_dynamics_cv=0.08, baseline_seasonal_share=1.0)
+        col = a.config.mediator.name
+        sd_a = float(a.geo_df[col].std())
+        sd_b = float(b.geo_df[col].std())
+        assert abs(sd_a - sd_b) / sd_a < 0.5
+        # All-seasonal is shared across geos, so it adds no geo-specific
+        # movement beyond the common cycle; all-AR does.
+        def _dispersion(res):
+            df = res.geo_df.pivot_table(
+                index="geo", columns="time", values=col
+            )
+            return float(df.std(axis=0).mean())
+        assert _dispersion(a) > _dispersion(b)
+
+
+class TestBrandMediaFlighting:
+    """Persistent geo x time flighting of a mediator's brand channels.
+
+    Why it exists: with always-on media a mediator's causal contribution is
+    nearly flat within geo, so Meridian's geo intercepts absorb it (measured:
+    99.4% absorbed by geo intercepts alone) and no two-stage model can identify
+    the mediated path. Flighting puts within-geo variation into the
+    CONTRIBUTION, which white `impression_std` noise cannot do because adstock
+    averages white noise away.
+    """
+
+    # Cross-geo intensity variation is what makes a contribution geo-absorbed
+    # in the first place, so the tests that claim flighting frees it must build
+    # that condition rather than assume the small golden scenario has it.
+    GEO_CV = 0.35
+
+    @staticmethod
+    def _run(cv, rho=0.85, geo_cv=GEO_CV):
+        base = SCENARIOS["full_funnel"]()
+        cfg = dataclasses.replace(
+            base,
+            media_channels=[
+                dataclasses.replace(
+                    c, flighting_cv=cv, flighting_rho=rho,
+                    geo_intensity_cv=geo_cv,
+                )
+                for c in base.media_channels
+            ],
+            rf_channels=[
+                dataclasses.replace(
+                    c, flighting_cv=cv, flighting_rho=rho,
+                    geo_intensity_cv=geo_cv,
+                )
+                for c in base.rf_channels
+            ],
+            mediator=dataclasses.replace(
+                base.mediator, target_cv=None, media_share_of_index=0.35
+            ),
+        )
+        return MeridianSimulator(cfg).run()
+
+    @staticmethod
+    def _geo_absorbed_share(res):
+        """R^2 of the mediator's true contribution on geo intercepts alone.
+
+        This is the quantity that governs stage-2 identifiability.
+        """
+        gt = res.ground_truth["mediator"]
+        contrib = np.asarray(gt["contribution_gt"], dtype=float)
+        within = contrib - contrib.mean(axis=1, keepdims=True)
+        return 1.0 - float(np.var(within) / np.var(contrib))
+
+    def test_default_is_off_and_preserves_the_rng_stream(self):
+        """A zero default must draw NOTHING, or every existing seed shifts."""
+        a = self._run(0.0, geo_cv=0.0).geo_df
+        base = SCENARIOS["full_funnel"]()
+        b = MeridianSimulator(
+            dataclasses.replace(
+                base,
+                mediator=dataclasses.replace(
+                    base.mediator, target_cv=None, media_share_of_index=0.35
+                ),
+            )
+        ).run().geo_df
+        pd_cols = [c for c in a.columns if c.endswith("_impression")]
+        for c in pd_cols:
+            np.testing.assert_allclose(a[c].values, b[c].values, rtol=0)
+
+    def test_flighting_frees_the_contribution_from_geo_intercepts(self):
+        """The headline effect: less of the contribution is absorbed by geo."""
+        off = self._geo_absorbed_share(self._run(0.0))
+        on = self._geo_absorbed_share(self._run(0.8))
+        assert on < off, f"flighting did not free the contribution: {off} -> {on}"
+        assert off - on > 0.02, f"effect too small to be meaningful: {off} -> {on}"
+
+    def test_total_volume_is_preserved(self):
+        """Multipliers are mean-1, so spend calibration must not move."""
+        off, on = self._run(0.0), self._run(0.8)
+        for c in [x.name for x in off.config.media_channels]:
+            s_off = float(off.geo_df[f"{c}_spend"].sum())
+            s_on = float(on.geo_df[f"{c}_spend"].sum())
+            assert abs(s_on - s_off) / s_off < 0.12, c
+
+    def test_flighting_adds_persistent_not_white_variation(self):
+        """Persistence is the point: white noise does not survive adstock."""
+        def _lag1(res):
+            c = res.config.media_channels[0].name
+            df = res.geo_df
+            p = df.pivot_table(
+                index="geo", columns="time", values=f"{c}_impression"
+            ).values.astype(float)
+            w = p - p.mean(axis=1, keepdims=True)
+            return float(
+                np.mean(
+                    [
+                        np.corrcoef(r[:-1], r[1:])[0, 1]
+                        for r in w
+                        if np.std(r[:-1]) > 0 and np.std(r[1:]) > 0
+                    ]
+                )
+            )
+
+        assert _lag1(self._run(0.8, rho=0.9)) > _lag1(self._run(0.0)) + 0.1
+
+    def test_roi_ground_truth_stays_coherent(self):
+        """Flighting reshapes WHEN media runs, so ROI shifts slightly, but the
+        decomposition must stay internally consistent."""
+        res = self._run(0.8)
+        gt = res.ground_truth
+        np.testing.assert_allclose(
+            gt["roi_total"],
+            np.asarray(gt["roi_indirect"]) + np.asarray(gt["roi_remaining"]),
+            rtol=1e-6,
+        )
+
+    @pytest.mark.parametrize(
+        "kw", [{"flighting_cv": -0.1}, {"flighting_rho": 1.0},
+               {"flighting_rho": -0.1}]
+    )
+    def test_invalid_settings_are_rejected(self, kw):
+        base = SCENARIOS["full_funnel"]()
+        with pytest.raises(ValueError):
+            dataclasses.replace(
+                base,
+                media_channels=[
+                    dataclasses.replace(c, **kw) for c in base.media_channels
+                ],
+            )

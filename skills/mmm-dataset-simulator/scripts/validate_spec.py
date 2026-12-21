@@ -40,6 +40,29 @@ def _intensity_note(c: dict) -> str:
     return f"  [geo-intensity cv {cv:.2f}{tail}]"
 
 
+def _flighting_note(c: dict) -> str:
+    """Describe persistent flighting, which is what makes a mediated design
+    identifiable at all. Omitting it from this report hid the single most
+    consequential channel setting."""
+    cv = float(c.get("flighting_cv", 0.0) or 0.0)
+    if cv <= 0:
+        return "  [always-on]"
+    rho = float(c.get("flighting_rho", 0.85) or 0.85)
+    return f"  [flighting cv {cv:.2f}, rho {rho:.2f}]"
+
+
+def _changepoint_note(c: dict) -> str:
+    """Describe time-varying media effects (Meridian 2.3 changepoints)."""
+    cps = c.get("changepoints") or None
+    if not cps:
+        return ""
+    mults = c.get("interval_multipliers") or []
+    shifts = ", ".join(
+        f"{float(m) / float(mults[0]):.2f}x" for m in mults[1:]
+    ) if mults else "?"
+    return f"  [changepoints {list(cps)} -> shift {shifts}]"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -73,7 +96,8 @@ def main() -> int:
     g = spec["geography"]
     print(f"OK - '{spec['name']}' is simulatable.")
     print(f"  period     {spec['_n_times']} weeks from {spec['_start_date']}")
-    print(f"  geography  {g['level']}, {g['n_geos']} geo(s){_population_note(g)}")
+    print(f"  geography  {g.get('level', 'national')}, {g['n_geos']} "
+          f"geo(s){_population_note(g)}")
     print(f"  rows       {g['n_geos'] * spec['_n_times']:,}")
     print(f"  KPI        {spec['kpi']['label']} "
           f"(media drives ~{spec['kpi']['media_revenue_share']:.0%} of revenue, "
@@ -82,7 +106,8 @@ def main() -> int:
     for c in spec["channels"]:
         print(f"    {c['name']:<22} share {c['spend_share']:>6.1%}  "
               f"ROI {float(c['true_roi']):>5.2f}x  adstock {c['adstock']:.2f}  "
-              f"ec {c['saturation_ec']:.2f}  [{c['unit']}]{_intensity_note(c)}")
+              f"ec {c['saturation_ec']:.2f}  [{c['unit']}]"
+              f"{_flighting_note(c)}{_intensity_note(c)}{_changepoint_note(c)}")
     for key, lbl in [("organic_channels", "organic channels"),
                      ("controls", "controls"),
                      ("collinear_distractors", "collinear distractors"),
@@ -96,11 +121,33 @@ def main() -> int:
 
     med = spec.get("brand_mediator")
     if med is not None:
+        # Report the scale control that is actually in force. Printing
+        # `target_cv` unconditionally advertised a default the simulator was
+        # ignoring whenever `media_share_of_index` was set.
+        if med.get("media_share_of_index") is not None:
+            scale = f"media_share_of_index {float(med['media_share_of_index']):.2f}"
+        else:
+            scale = f"target_cv {float(med['target_cv']):.2f}"
         print(f"  brand mediator: {med['name']}  "
               f"adstock {float(med['adstock']):.2f}  "
-              f"max_lag {int(med['max_lag'])}  "
-              f"cv {float(med['target_cv']):.2f}"
+              f"max_lag {int(med['max_lag'])}  {scale}"
               + ("" if med["include_in_output"] else "  [WITHHELD from CSV]"))
+        _q = med.get("quality")
+        _bits = []
+        if _q is not None:
+            _bits.append(f"quality {float(_q):.2f}")
+        for _k, _lbl in (("demand_contamination", "demand"),
+                         ("performance_media_contamination", "perf-leak"),
+                         ("measurement_noise", "noise")):
+            _v = float(med.get(_k, 0.0) or 0.0)
+            if _v:
+                _bits.append(f"{_lbl} {_v:.2f}")
+        if int(med.get("kpi_lag", 0) or 0):
+            _bits.append(f"kpi_lag {int(med['kpi_lag'])}")
+        if float(med.get("baseline_dynamics_cv", 0.0) or 0.0):
+            _bits.append(f"baseline_dynamics_cv {float(med['baseline_dynamics_cv']):.3f}")
+        if _bits:
+            print("    mediator quality: " + ", ".join(_bits))
         print("    FULL FUNNEL: true_roi is each channel's TOTAL ROI, split as:")
         for ch, sh in med["indirect_share"].items():
             roi = next(float(c["true_roi"]) for c in spec["channels"]
