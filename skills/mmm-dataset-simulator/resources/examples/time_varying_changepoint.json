@@ -1,0 +1,33 @@
+{
+  "name": "tv_creative_relaunch",
+  "business": "US retailer that overhauled its TV creative in January 2025. The brief is to measure whether TV's efficiency actually changed, using Meridian 2.3 time-varying media effects, against a known answer.",
+  "seed": 11,
+  "geography": {
+    "level": "us_states",
+    "n_geos": 20,
+    "heterogeneous_population": true,
+    "population_cv": 1.1
+  },
+  "date_range": {"start": "2024-01-01", "end": "2026-12-28"},
+  "kpi": {"label": "conversions", "media_revenue_share": 0.30, "noise_pct": 0.03},
+  "channels": [
+    {"name": "Performance Search", "true_roi": 3.0, "spend_share": 0.30,
+     "unit": "clicks"},
+    {"name": "Social", "true_roi": 1.8, "spend_share": 0.15,
+     "flighting_cv": 0.6, "flighting_rho": 0.85},
+    {"name": "TV", "true_roi": 2.0, "spend_share": 0.55,
+     "flighting_cv": 0.6, "flighting_rho": 0.85,
+     "changepoints": ["2025-01-06"],
+     "interval_multipliers": [1.0, 1.6]}
+  ],
+  "controls": [{"name": "generic_gqv", "ar1": 0.85}],
+  "baseline": {"knots": 24},
+  "_notes": {
+    "what_to_recover": "TV's coefficient is 1.6x higher from 2025-01-06 onward. ground_truth['changepoints']['coefficient_shift'] records [1.0, 1.6]; that ratio is what Meridian estimates as exp(zeta*(varphi_1 - varphi_0)).",
+    "why_these_numbers": "TV carries 55% of spend, comfortably over Google's >5%-of-total guidance, and the changepoint splits the window into two intervals of ~52 and ~104 weeks, both far longer than max_lag.",
+    "fitting": "Pass changepoints={'TV': ['2025-01-06']} and enable_aks=True to ModelSpec. The default one-knot-per-period collides with any changepoint.",
+    "do_not_confuse": "ground_truth['changepoints']['roi_by_interval'] is realised ROI per interval, NOT the coefficient shift. Its ratio differs because it depends on when spend happened and on adstock crossing the boundary.",
+    "convergence": "Check max R-hat on beta_m, beta_gm and zeta_m, not just the shift. We have observed an accurate shift estimate alongside a failed convergence check; if R-hat is bad, re-run on another sampling seed.",
+    "placebo": "Set interval_multipliers to [1.0, 1.0] for the matching no-shift dataset and fit it with the same changepoint. zeta should collapse toward zero and the interval should contain 1.0."
+  }
+}

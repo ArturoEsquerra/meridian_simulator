@@ -77,8 +77,12 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
             impression_mean_time=0.60 * vol,
             impression_std=0.28 * vol,
             seasonal_flighting=float(c["seasonal_flighting"]),
+            flighting_cv=float(c.get("flighting_cv", 0.0) or 0.0),
+            flighting_rho=float(c.get("flighting_rho", 0.85)),
             geo_intensity_cv=float(c["geo_intensity_cv"]),
             geo_intensity_pop_corr=float(c["geo_intensity_pop_corr"]),
+            changepoints=c.get("changepoints") or None,
+            interval_multipliers=c.get("interval_multipliers") or None,
         )
         if c["kind"] == "rf":
             rf.append(RFChannelConfig(beta_rf_std=0.15, **common))
@@ -162,7 +166,35 @@ def build_config(spec: dict, unit_costs: dict[str, float]):
             alpha=float(med_spec["adstock"]),
             max_lag=int(med_spec["max_lag"]),
             base=float(med_spec["base"]),
-            target_cv=float(med_spec["target_cv"]),
+            target_cv=(
+                None
+                if med_spec.get("media_share_of_index") is not None
+                else float(med_spec["target_cv"])
+            ),
+            baseline_dynamics_cv=float(
+                med_spec.get("baseline_dynamics_cv", 0.0) or 0.0
+            ),
+            baseline_seasonal_share=float(
+                med_spec.get("baseline_seasonal_share", 0.5)
+            ),
+            baseline_ar_rho=float(med_spec.get("baseline_ar_rho", 0.7)),
+            kpi_lag=int(med_spec.get("kpi_lag", 0) or 0),
+            quality=(None if med_spec.get("quality") is None
+                     else float(med_spec["quality"])),
+            demand_contamination=float(
+                med_spec.get("demand_contamination", 0.0) or 0.0
+            ),
+            performance_media_contamination=float(
+                med_spec.get("performance_media_contamination", 0.0) or 0.0
+            ),
+            measurement_noise=float(
+                med_spec.get("measurement_noise", 0.0) or 0.0
+            ),
+            media_share_of_index=(
+                None
+                if med_spec.get("media_share_of_index") is None
+                else float(med_spec["media_share_of_index"])
+            ),
             noise_pct=float(med_spec["noise_pct"]),
             include_in_output=bool(med_spec["include_in_output"]),
         )
@@ -369,7 +401,71 @@ def finalize(spec: dict, res, unit_costs: dict) -> tuple[pd.DataFrame, dict]:
         report["warnings"].append(
             f"Channel spend shares summed to {spec['_spend_share_renormalised']}; "
             "they were renormalised to 1.0.")
+
+    # ---- Identifiability screens -------------------------------------------
+    # Run automatically, because a design whose answer is not in the data is
+    # the single most expensive mistake available here: it costs 15-30 minutes
+    # of MCMC and returns a confident wrong number with healthy diagnostics.
+    # Both screens run in seconds and need no MCMC.
+    report["screens"] = {}
+    if spec.get("brand_mediator"):
+        try:
+            from meridian_simulator import screen_mediator_identifiability
+            rep = screen_mediator_identifiability(res)
+            report["screens"]["mediator"] = {
+                "verdict": rep.verdict,
+                "identified": bool(rep.identified),
+                "free_variation_pct": float(rep.free_variation_pct),
+                "slope": float(rep.slope),
+                "clustered_t": float(rep.t_stat),
+            }
+            if not rep.identified:
+                report["warnings"].append(
+                    f"MEDIATOR NOT IDENTIFIED ({rep.verdict}): free variation "
+                    f"{rep.free_variation_pct:.1f}%, slope {rep.slope:.2f}, "
+                    f"clustered t {rep.t_stat:.2f}. A two-stage model fitted on "
+                    "this design will return a confident wrong answer. Raise "
+                    "flighting_cv on the brand channels (>= 1.0) and re-simulate.")
+        except Exception as e:  # never let a screen break the simulation
+            report["screens"]["mediator"] = {"error": f"{type(e).__name__}: {e}"}
+    cp_channels = [c["name"] for c in spec.get("channels", [])
+                   if c.get("changepoints")]
+    if cp_channels:
+        try:
+            from meridian_simulator import screen_changepoint_recovery
+            for name in cp_channels:
+                key = [n for n in res.ground_truth["changepoints"]["channel_names"]
+                       if _slugish(n) == _slugish(name)]
+                if not key:
+                    continue
+                d = screen_changepoint_recovery(res, key[0])
+                report["screens"][f"changepoint:{key[0]}"] = {
+                    "verdict": d["verdict"],
+                    "reliability": d.get("reliability"),
+                    "surrogate_shift": d["surrogate_shift"],
+                    "true_shift": d["true_shift"],
+                    "beta_main_error_pct": d["beta_main_error_pct"],
+                }
+                # Advisory only. This screen is EXPERIMENTAL: it returned a
+                # false "not identified" on a three-channel design that MCMC
+                # recovered correctly (1.547 [1.433, 1.675] vs a screen value
+                # of 2.063). Never block a hand-over on it.
+                if d["verdict"] == "LIKELY NOT IDENTIFIED":
+                    report["warnings"].append(
+                        f"Changepoint on {key[0]} may be weakly identified: "
+                        f"surrogate {d['surrogate_shift']:.3f} vs true "
+                        f"{d['true_shift']:.3f}, main-coefficient error "
+                        f"{d['beta_main_error_pct']:+.0f}%. ADVISORY ONLY -- this "
+                        "screen is experimental and has produced false alarms. "
+                        "Confirm by fitting before acting on it.")
+        except Exception as e:
+            report["screens"]["changepoint"] = {"error": f"{type(e).__name__}: {e}"}
     return df, report
+
+
+def _slugish(name):
+    "Loose match between spec names and simulator channel names."
+    return "".join(ch for ch in str(name).lower() if ch.isalnum())
 
 
 def main() -> int:
@@ -433,6 +529,19 @@ def main() -> int:
         print(f"total revenue          {report['total_revenue']:,.0f}")
         print(f"media revenue share    {report['media_revenue_share_realised']:.1%}")
         print(f"rows x cols            {df.shape[0]} x {df.shape[1]}")
+        if report.get("screens"):
+            print("\nIDENTIFIABILITY SCREENS (no MCMC; run before fitting):")
+            for k, v in report["screens"].items():
+                if "error" in v:
+                    print(f"  {k}: screen unavailable ({v['error']})")
+                elif k == "mediator":
+                    print(f"  mediator: {v['verdict']}  "
+                          f"free variation {v['free_variation_pct']:.1f}%, "
+                          f"slope {v['slope']:.2f}, clustered t {v['clustered_t']:.2f}")
+                else:
+                    print(f"  {k}: {v['verdict']}  surrogate "
+                          f"{v['surrogate_shift']:.3f} vs true {v['true_shift']:.3f}"
+                          "  [experimental; advisory only]")
         if report["warnings"]:
             print("\nWARNINGS (report these to the user):")
             for w in report["warnings"]:

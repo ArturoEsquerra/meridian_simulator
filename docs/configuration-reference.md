@@ -38,6 +38,22 @@ One paid impression-based channel. The KPI contribution follows Meridian's struc
 |---|---|---|
 | `name` | `"channel"` | Column prefix in outputs (`{name}_impression`, `{name}_spend`) |
 | `target_roi` | `None` | If set, the effect size is **back-solved** so true ROI ≈ this value. The recommended way to control channel strength. |
+
+> **Score against the realised ROI, never against `target_roi`.**
+> The back-solve hits the target *in expectation*. What a run actually
+> realises differs, because `beta_m_std` gives each geo its own coefficient
+> and the realised geo/time weighting of spend is not the expected one.
+> Measured on the reference 156-week config: realised ROI sits **0.8%-2.7%
+> below target at 4-40 geos**, and **+9.7% at `n_geos=1`**, where a single
+> geo's draw is the whole sample. Set `beta_m_std=0.0` and the gap closes to
+> ~4e-7.
+>
+> So an estimate that lands 2% from `target_roi` may be exactly right, and
+> one that lands on it may be 2% wrong. Always grade against the realised
+> values the ground truth records -- `roi_m`, or `roi_total` /
+> `roi_remaining` / `roi_indirect` in a full-funnel run. This is a property
+> of the static path, unrelated to changepoints, which add only ~1e-3 on
+> top (see [time-varying media effects](time-varying-media-effects.md)).
 | `beta_m_mean` / `beta_m_std` | `0.9` / `0.1` | Hierarchical log-normal effect prior; `beta_m_mean` used only when `target_roi is None`; `beta_m_std` controls geo heterogeneity either way |
 | `alpha` | `None` | Adstock decay ∈ [0,1]. `None` → sampled from Meridian's prior. Fix it for controlled recovery experiments. Upper-funnel ≈ 0.5–0.8, lower-funnel ≈ 0.1–0.3. |
 | `ec` / `slope` | `None` / `None` | Hill half-saturation and slope; `None` → sampled |

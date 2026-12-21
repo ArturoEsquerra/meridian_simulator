@@ -30,6 +30,7 @@ from typing import Optional
 import numpy as np
 
 from meridian_simulator.config import MediaChannelConfig, RFChannelConfig
+from meridian_simulator import changepoints as _cp
 from meridian_simulator import priors
 from meridian_simulator.utils import FLOAT_DTYPE, as_float
 
@@ -38,6 +39,60 @@ from meridian_simulator.utils import FLOAT_DTYPE, as_float
 # Internal helpers
 # ---------------------------------------------------------------------------
 
+
+
+def _flighting_multipliers(channel_cfgs, n_geos, n_times, rng):
+    """Per-geo, per-time, per-channel multipliers on media activity, or None.
+
+    Returns None -- consuming NO randomness -- when every channel has
+    ``flighting_cv == 0``, which is the default, so existing seeds and golden
+    masters are untouched.
+
+    Why this exists
+    ---------------
+    ``impression_std`` already adds geo-time noise, but it is WHITE: adstock
+    averages it away, so it puts almost no variation into a channel's adstocked
+    contribution. With always-on media the adstocked contribution is therefore
+    nearly flat within each geo, and its variation is almost entirely cross-geo
+    scale (population x intensity).
+
+    That is fatal for a two-stage model, because Meridian always fits geo
+    intercepts. Measured on an always-on design: the mediator's TRUE causal
+    contribution was 99.4% explained by geo intercepts ALONE, leaving 5.6% of
+    its variation to identify the stage-2 coefficient -- which it could not do
+    (t = 0.86 even when handed the true contribution).
+
+    Real brand campaigns are not always-on: they run in bursts that differ by
+    market. This draws a PERSISTENT (AR(1)) geo-time activity pattern, which
+    survives adstock and so puts real within-geo variation into the channel's
+    contribution.
+
+    Multipliers are lognormal, moment-matched to the requested CV and
+    normalised to mean 1 per channel, so total media volume is unchanged and
+    the spend calibration is unaffected.
+    """
+    cvs = [float(getattr(c, "flighting_cv", 0.0) or 0.0) for c in channel_cfgs]
+    if not any(cv > 0 for cv in cvs):
+        return None   # no draws: the default path must not touch the stream
+
+    out = np.ones((n_geos, n_times, len(channel_cfgs)), dtype=np.float64)
+    for i, (c, cv) in enumerate(zip(channel_cfgs, cvs)):
+        if cv <= 0:
+            continue   # skip without drawing, so one channel cannot shift another
+        rho = float(np.clip(getattr(c, "flighting_rho", 0.85) or 0.0, 0.0, 0.99))
+        innov = rng.normal(0.0, 1.0, size=(n_geos, n_times))
+        z = np.zeros((n_geos, n_times), dtype=np.float64)
+        z[:, 0] = innov[:, 0] / np.sqrt(max(1.0 - rho * rho, 1e-12))
+        for t in range(1, n_times):
+            z[:, t] = rho * z[:, t - 1] + innov[:, t]
+        sd = float(np.std(z))
+        if sd <= 0:
+            continue
+        z = z / sd
+        sigma = np.sqrt(np.log1p(cv * cv))
+        m = np.exp(sigma * z - 0.5 * sigma * sigma)
+        out[:, :, i] = m / m.mean()
+    return out
 
 
 def _geo_intensity_multipliers(channel_cfgs, p_g, rng) -> "np.ndarray | None":
@@ -136,10 +191,14 @@ def _solve_beta_m_for_roi(
     media_transformed: np.ndarray,  # (n_geos, n_times)  – single channel
     cost_m: float,             # scalar – total spend for channel
     eta_m: float,             # geo-level std for LogNormal
+    multiplier_t: Optional[np.ndarray] = None,  # (n_times,) time-varying effect
 ) -> float:
     """Back-solve the hierarchical mean beta_m so that E[ROI] == target_roi.
 
-    ROI_m = Σ_{g,t}(p_g * unit_value_gt * media_tf_gtm * beta_gm_g) / C_m
+    ROI_m = Σ_{g,t}(p_g * unit_value_gt * media_tf_gtm * w_t * beta_gm_g) / C_m
+
+    where ``w_t`` is the channel's time-varying effect multiplier, all 1.0 for
+    a channel without changepoints (Meridian 2.3 changepoints).
 
     Since beta_gm_g ~ LogNormal(beta_m, eta_m):
         E[beta_gm_g] = exp(beta_m + eta_m² / 2)
@@ -152,7 +211,20 @@ def _solve_beta_m_for_roi(
     Solving for beta_m:
         beta_m = log(target_roi * C_m / eff_m) - eta_m² / 2
     """
-    eff_m = float(np.sum(p_g[:, np.newaxis] * unit_value * media_transformed))
+    # With changepoints the time-varying multiplier enters the efficiency sum,
+    # so beta is solved against multiplier-weighted media. That is exactly what
+    # Meridian's `_calculate_time_varying_beta_x` does: it chooses `beta` so the
+    # incremental outcome over the WHOLE window, including the time effect,
+    # matches the ROI prior -- keeping `target_roi` whole-window either way.
+    _w = (
+        np.ones_like(media_transformed) if multiplier_t is None
+        else np.asarray(
+            multiplier_t, dtype=media_transformed.dtype
+        )[np.newaxis, :]
+    )
+    eff_m = float(
+        np.sum(p_g[:, np.newaxis] * unit_value * media_transformed * _w)
+    )
     c_m = float(cost_m)
 
     if eff_m <= 0 or c_m <= 0:
@@ -253,6 +325,12 @@ def simulate_impressions(
     if intensity is not None:
         ipc_gtm = as_float(ipc_gtm * intensity[:, np.newaxis, :])
 
+    # Optional persistent geo-time flighting (campaign bursts that differ by
+    # market). Also returns None and draws nothing at the 0.0 default.
+    flighting = _flighting_multipliers(channel_cfgs, n_geos, n_times, rng)
+    if flighting is not None:
+        ipc_gtm = as_float(ipc_gtm * flighting)
+
     impression_gtm = as_float(np.round(ipc_gtm * p_gtm))
 
     return {"ipc_gtm": ipc_gtm, "impression_gtm": impression_gtm}
@@ -277,6 +355,13 @@ def simulate_reach_frequency(
     reach_scale = np.sqrt(np.maximum(reach_var, 0.0))
     reach_gtm = np.round(rng.normal(reach_mean, reach_scale))
     reach_gtm = as_float(np.maximum(reach_gtm, 0.0))
+    # Reach can never exceed impressions: every reached user received at least
+    # one impression. The normal draw above is unbounded, so on rare cells
+    # (~1 in 6,000) it lands above the impression count and the frequency below
+    # comes out < 1 while reach > 0. Meridian flags that as a DataValidationWarning
+    # and says it will raise in a future major version. Clipping here consumes
+    # no randomness, so simulations with no offending cell are bit-identical.
+    reach_gtm = as_float(np.minimum(reach_gtm, impression_gtm))
 
     freq_gtm = as_float(
         np.where(
@@ -323,6 +408,7 @@ def simulate_paid_media(
     rng: np.random.Generator,
     seasonality_t: Optional[np.ndarray] = None,  # (n_times,), optional
     roi_target_override: Optional[list] = None,
+    time_names: Optional[list] = None,
 ) -> dict:
     """Simulate all paid media channels end-to-end.
 
@@ -457,6 +543,15 @@ def simulate_paid_media(
     all_media_cfgs_merged = list(media_cfgs) + list(rf_cfgs)
     n_total = n_m + n_rf
 
+    # ---- Time-varying effects (Meridian 2.3 changepoints) ------------------
+    # multiplier_tm is exactly 1.0 everywhere when no channel has changepoints,
+    # and the static code path below is preserved in that case, so existing
+    # simulations stay byte-for-byte identical.
+    multiplier_tm, interval_starts = _cp.build_interval_multipliers(
+        all_media_cfgs_merged, n_times, time_names
+    )
+    has_cp = _cp.any_changepoints(all_media_cfgs_merged)
+
     beta_m_vals = []    # hierarchical means
     eta_m_vals = []     # geo-level stds
 
@@ -487,6 +582,7 @@ def simulate_paid_media(
                 media_transformed=all_media_transformed[..., i],
                 cost_m=total_cost_ch,
                 eta_m=eta_i,
+                multiplier_t=(multiplier_tm[:, i] if has_cp else None),
             )
         else:
             mean_attr = getattr(c, "beta_m_mean", getattr(c, "beta_rf_mean", 0.9))
@@ -502,11 +598,24 @@ def simulate_paid_media(
     # ---- Ground-truth ROI (on raw KPI per-capita scale) --------------------
     # roi_m = Σ_{g,t}(p_g * unit_value_gt * media_transformed_gtm * beta_gm_g)
     #         / Σ_{g,t}(cost_gtm)
+    # beta_gtm: the geo x time x channel coefficient. Identical to beta_gm
+    # broadcast over time when no channel has changepoints.
+    beta_gtm = (
+        np.asarray(beta_gm, dtype=np.float64)[:, np.newaxis, :]
+        * multiplier_tm[np.newaxis, :, :]
+    ) if has_cp else None
+
     if n_total > 0:
-        incr_rev_m = np.einsum(
-            "g,gt,gtm,gm->m", as_float(p_g), as_float(unit_value),
-            all_media_transformed, beta_gm
-        )
+        if has_cp:
+            incr_rev_m = np.einsum(
+                "g,gt,gtm,gtm->m", as_float(p_g), as_float(unit_value),
+                all_media_transformed, beta_gtm
+            )
+        else:
+            incr_rev_m = np.einsum(
+                "g,gt,gtm,gm->m", as_float(p_g), as_float(unit_value),
+                all_media_transformed, beta_gm
+            )
         total_cost_m = np.sum(cost_gtm, axis=(0, 1))
         roi_m = as_float(incr_rev_m / np.maximum(total_cost_m, 1e-9))
     else:
@@ -543,4 +652,18 @@ def simulate_paid_media(
         # ROI diagnostics
         "roi_m": roi_m[:n_m],
         "roi_rf": roi_m[n_m:],
+        # Time-varying media effects (Meridian 2.3 changepoints). All inert
+        # when no channel declares changepoints: beta_gtm is None, the
+        # multiplier is all ones, and every per-interval field is None.
+        "has_changepoints": has_cp,
+        "beta_gtm": beta_gtm,
+        "interval_multiplier_tm": multiplier_tm,
+        "interval_starts": interval_starts,
+        "coefficient_shift": _cp.coefficient_shifts(all_media_cfgs_merged),
+        "roi_by_interval": _cp.roi_by_interval(
+            p_g=as_float(p_g), unit_value=as_float(unit_value),
+            media_transformed=all_media_transformed, beta_gm=beta_gm,
+            multiplier_tm=multiplier_tm, cost_gtm=cost_gtm,
+            interval_starts=interval_starts, n_times=n_times,
+        ) if has_cp else [None] * n_total,
     }

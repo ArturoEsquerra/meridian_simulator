@@ -208,7 +208,22 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
     # -- geography --------------------------------------------------------
     geo = s.setdefault("geography", {"level": "national"})
     level = geo.get("level", "national")
+    # Write the resolved level back, so the resolved spec is self-describing.
+    # Without this a spec like {"geography": {"n_geos": 20}} leaves no "level"
+    # key at all, and every consumer that reads geography["level"] crashes.
+    geo["level"] = level
     if level == "national":
+        # A spec that asks for many geos but names no level used to resolve
+        # SILENTLY to one national geo, discarding n_geos. That produced
+        # single-geo datasets for people who had plainly asked for a panel.
+        if int(geo.get("n_geos", 1)) > 1:
+            raise SpecError(
+                f"geography.n_geos={geo['n_geos']} was given but "
+                "geography.level is 'national', which has exactly one geo. "
+                "Name the level you want, e.g. "
+                '{"level": "us_states", "n_geos": %s}, or drop n_geos.'
+                % geo["n_geos"]
+            )
         geo["n_geos"] = 1
         s["_geo_names"] = ["National"]
     elif level == "custom":
@@ -307,6 +322,18 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
         c.setdefault("seasonal_flighting", 0.0)
         # Cross-geo variation in per-capita media intensity. 0.0 is an exact
         # no-op (consumes no randomness), which keeps existing specs stable.
+        c.setdefault("flighting_cv", 0.0)
+        c.setdefault("flighting_rho", 0.85)
+        if float(c["flighting_cv"]) < 0:
+            raise SpecError(
+                f"channel '{c.get('name')}': flighting_cv must be >= 0, got "
+                f"{c['flighting_cv']}."
+            )
+        if not 0.0 <= float(c["flighting_rho"]) < 1.0:
+            raise SpecError(
+                f"channel '{c.get('name')}': flighting_rho must be in [0, 1), "
+                f"got {c['flighting_rho']}."
+            )
         c.setdefault("geo_intensity_cv", 0.0)
         c.setdefault("geo_intensity_pop_corr", 0.0)
         if float(c["geo_intensity_cv"]) < 0:
@@ -322,6 +349,47 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
             raise SpecError(
                 f"channel '{c['name']}': geo_intensity_cv has no meaning for "
                 f"a national (single-geo) model."
+            )
+        # Time-varying media effects (Meridian 2.3 changepoints).
+        c.setdefault("changepoints", None)
+        c.setdefault("interval_multipliers", None)
+        _cps, _mul = c["changepoints"], c["interval_multipliers"]
+        if _cps:
+            if not isinstance(_cps, list):
+                raise SpecError(
+                    f"channel '{c['name']}': changepoints must be a list of "
+                    "dates or period indices."
+                )
+            if not _mul:
+                raise SpecError(
+                    f"channel '{c['name']}': changepoints needs "
+                    "interval_multipliers -- the TRUE effect of each interval, "
+                    f"so {len(_cps)} changepoint(s) need {len(_cps) + 1} "
+                    "multipliers, e.g. [1.0, 1.5]."
+                )
+            if len(_mul) != len(_cps) + 1:
+                raise SpecError(
+                    f"channel '{c['name']}': {len(_cps)} changepoint(s) create "
+                    f"{len(_cps) + 1} intervals but interval_multipliers has "
+                    f"{len(_mul)} entries."
+                )
+            if any(float(m) <= 0 for m in _mul):
+                raise SpecError(
+                    f"channel '{c['name']}': interval_multipliers must all be "
+                    "positive."
+                )
+            if s["geography"]["n_geos"] == 1:
+                raise SpecError(
+                    f"channel '{c['name']}': changepoints on a national "
+                    "(single-geo) model are fragile -- Meridian errors when a "
+                    "changepoint coincides with a knot there, and one "
+                    "observation per period gives little power to separate a "
+                    "media-effect shift from a baseline shift. Use a geo model."
+                )
+        elif _mul:
+            raise SpecError(
+                f"channel '{c['name']}': interval_multipliers was given without "
+                "changepoints."
             )
         if c["kind"] not in ("media", "rf"):
             raise SpecError(f"Channel '{c['name']}' kind must be 'media' or 'rf'.")
@@ -438,6 +506,63 @@ def normalize(spec: dict[str, Any]) -> dict[str, Any]:
             raise SpecError("brand_mediator.max_lag must be >= 0.")
         if float(med["target_cv"]) <= 0:
             raise SpecError("brand_mediator.target_cv must be > 0.")
+        dyn = med.get("baseline_dynamics_cv")
+        if dyn is not None:
+            if float(dyn) < 0:
+                raise SpecError(
+                    f"brand_mediator.baseline_dynamics_cv must be >= 0, got "
+                    f"{dyn}."
+                )
+            med["baseline_dynamics_cv"] = float(dyn)
+        seas = med.get("baseline_seasonal_share")
+        if seas is not None:
+            if not 0.0 <= float(seas) <= 1.0:
+                raise SpecError(
+                    f"brand_mediator.baseline_seasonal_share must be in "
+                    f"[0, 1], got {seas}."
+                )
+            med["baseline_seasonal_share"] = float(seas)
+        q = med.get("quality")
+        if q is not None:
+            if not 0.0 <= float(q) <= 1.0:
+                raise SpecError(
+                    f"brand_mediator.quality must be in [0, 1], got {q}."
+                )
+            med["quality"] = float(q)
+        for _f in ("demand_contamination",
+                   "performance_media_contamination", "measurement_noise"):
+            v = med.get(_f)
+            if v is not None:
+                if float(v) < 0:
+                    raise SpecError(
+                        f"brand_mediator.{_f} must be >= 0, got {v}."
+                    )
+                med[_f] = float(v)
+        lag = med.get("kpi_lag")
+        if lag is not None:
+            if int(lag) < 0:
+                raise SpecError(
+                    f"brand_mediator.kpi_lag must be >= 0, got {lag}."
+                )
+            med["kpi_lag"] = int(lag)
+        rho = med.get("baseline_ar_rho")
+        if rho is not None:
+            if not -1.0 < float(rho) < 1.0:
+                raise SpecError(
+                    f"brand_mediator.baseline_ar_rho must be in (-1, 1), got "
+                    f"{rho}."
+                )
+            med["baseline_ar_rho"] = float(rho)
+        msi = med.get("media_share_of_index")
+        if msi is not None:
+            if not 0.0 < float(msi) < 1.0:
+                raise SpecError(
+                    f"brand_mediator.media_share_of_index must be in (0, 1), "
+                    f"got {msi}. At or above 1.0 the index's non-media "
+                    f"baseline goes negative and a two-stage model cannot "
+                    f"recover the indirect effect."
+                )
+            med["media_share_of_index"] = float(msi)
         if float(med["noise_pct"]) < 0:
             raise SpecError("brand_mediator.noise_pct must be >= 0.")
         if float(med["base"]) <= 0:
